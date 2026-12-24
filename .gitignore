@@ -1,0 +1,10 @@
+# runtime state of the hub and what the bots wrote
+data/
+work/
+# local setup (copy config.example.json to config.json)
+config.json
+# output of test runs
+test/*.png
+test/*.jsonl
+test/*.log
+node_modules/

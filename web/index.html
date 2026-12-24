@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>Pi Bots</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/style.css">
+</head>
+<body>
+<header>
+  <h1>Pi Bots</h1><span class="live" id="live"><i></i>实时</span>
+  <div class="ctrl"><button id="bInbox" class="zero" title="快捷键 I">收件箱<span class="badge" id="badge">0</span></button></div>
+</header>
+<main>
+  <section><h2>Bots</h2><div class="scroll" id="bots"></div></section>
+  <section>
+    <h2><span>动态</span><span class="tabs" id="tabs"></span></h2>
+    <div class="scroll" id="feed"></div>
+    <div class="say"><span class="to" id="toWrap"><select id="sayTo"></select></span><input id="sayIn" placeholder="输入消息，Enter 发送"><button id="sayBtn">发送</button></div>
+  </section>
+  <section><h2><span>计划进度</span><span class="tiny" id="ltot"></span></h2><div class="scroll" id="ledger"></div></section>
+</main>
+<div id="toasts"></div>
+<div id="ov"><div class="modal">
+  <div class="ml"><h3>收件箱</h3><div class="lst" id="ilist"></div><div class="keys">↑↓ 切换 · Enter 主操作 · Esc 关闭<br>审查时 bot 照常在后台干活</div></div>
+  <div class="mr" id="idetail"></div>
+</div></div>
+<script src="/web/app.js"></script>
+</body>
+</html>

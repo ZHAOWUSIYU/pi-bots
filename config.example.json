@@ -1,0 +1,8 @@
+{
+ "comment": "dvSkills: the dv-skills checkout (Windows path). wslEnv: what to run in WSL before the gate (puts Verilator 5.054 on PATH and cds into the checkout). modules: name -> module directory inside dv-skills and where its case files are.",
+ "dvSkills": "C:/path/to/dv-skills",
+ "wslEnv": "export PATH=$HOME/tools/vl5/bin:$PATH",
+ "modules": {
+  "tmr": {"dir": "demo/module/tmr", "code": "demo/cases/{case}.sv"}
+ }
+}
