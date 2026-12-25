@@ -43,63 +43,8 @@ const post = async (u, b) => (await fetch(u, { method: "POST", headers: { "conte
 window.openBot = async n => { const r = await post("/api/bot/open", { name: n }); if (!r.ok) alert(r.error); };
 window.restoreBot = window.openBot;
 
-/* ---------- add / edit a bot ---------- */
-let CAT = null, ED = null;
-const COMM = ["send_to_bot", "tell_user", "wait_reply", "ask_human"];
-const BASIC = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-window.editBot = async n => {
-  const [d, c] = await Promise.all([fetch("/api/def?name=" + encodeURIComponent(n || "")).then(r => r.json()), fetch("/api/catalog").then(r => r.json())]);
-  CAT = c; const def = d.def || {};
-  ED = { fresh: !n, name: n || "", label: def.label || "", note: def.note || "", model: def.model || "",
-    tools: def.tools ? [...def.tools] : null, skills: def.skills ? [...def.skills] : null, prompt: def.prompt || "" };
-  drawEditor(); $("ed").classList.add("show"); setTimeout(() => $(n ? "edPrompt" : "edName")?.focus(), 50);
-};
-$("bAdd").onclick = () => editBot("");
-function closeEd() { $("ed").classList.remove("show"); ED = null; }
-window.closeEd = closeEd;
-$("ed").onclick = e => { if (e.target.id === "ed") closeEd(); };
-function chips(kind) {
-  const items = kind === "tools" ? (CAT.tools || []).filter(t => !COMM.includes(t.name)) : (CAT.skills || []);
-  const sel = ED[kind], all = sel === null;
-  const head = `<label class="allck"><input type="checkbox" ${all ? "checked" : ""} onchange="edAll('${kind}',this.checked)"> ${kind === "tools" ? "用 pi 默认开着的工具" : "全部（pi 加载的 skills）"}</label>`;
-  if (!items.length) return head + `<div class="tiny">${kind === "tools" ? "pi 还没告诉 hub 有哪些工具（先在 pi 里 /bot on）" : "没有找到 skills"}</div>`;
-  const on = x => !all && sel.includes(x.name);
-  return head + `<div class="chips ${all ? "dim" : ""}">${items.map(x => `<label class="chip ${on(x) ? "on" : ""}" title="${esc(x.description || "")}${x.extra ? "\n（来自 " + esc(x.from) + "）" : ""}"><input type="checkbox" ${on(x) ? "checked" : ""} ${all ? "disabled" : ""} onchange="edPick('${kind}','${x.name}',this.checked)">${esc(x.name)}${x.extra ? "<i>+</i>" : ""}</label>`).join("")}</div>`;
-}
-window.edAll = (k, on) => { keepFields(); ED[k] = on ? null : (k === "tools" ? (CAT.tools || []).filter(t => BASIC.includes(t.name)).map(t => t.name) : []); drawEditor(); };
-window.edPick = (k, n, on) => { keepFields(); const l = ED[k] || []; ED[k] = on ? [...new Set([...l, n])] : l.filter(x => x !== n); drawEditor(); };
-function keepFields() { for (const k of ["name", "label", "note", "model", "prompt"]) { const el = $("ed" + k[0].toUpperCase() + k.slice(1)); if (el) ED[k] = el.value; } }
-function drawEditor() {
-  const e = ED, models = CAT.models || [];
-  const keepScroll = $("edm").querySelector(".ct")?.scrollTop || 0;
-  $("edm").innerHTML = `<div class="hd"><div><div class="k">${e.fresh ? "添加 bot" : "设置"}</div><h2>${e.fresh ? "新的 bot" : esc(e.label || e.name)}</h2>
-      <div class="f">${e.fresh ? "加好后 pi 窗口里会多一个会话（侧栏里能看到），它就是这个 bot" : "改了从它的下一轮开始生效，对话不断"}</div></div><button class="x" onclick="closeEd()">✕</button></div>
-    <div class="ct edf">
-      <div class="r3"><label>名字<input id="edName" value="${esc(e.name)}" ${e.fresh ? "" : "disabled"} placeholder="dv-b"></label>
-        <label>显示名<input id="edLabel" value="${esc(e.label)}" placeholder="DV-B"></label>
-        <label>一句话说明<input id="edNote" value="${esc(e.note)}" placeholder="写 case / 看波形 / …"></label></div>
-      <label>系统提示词 <span class="tiny">它是谁、做什么、守什么规矩；可用 {label} {role} {hub} {dvSkills}</span><textarea id="edPrompt" spellcheck="false">${esc(e.prompt)}</textarea></label>
-      <div class="blk"><div class="bt">工具 <span class="tiny">发消息、等回复、告诉你、问你这四个总是开着</span></div>${chips("tools")}</div>
-      <div class="blk"><div class="bt">skills <span class="tiny">只给它工作要用的；带 + 的来自 dv-skills</span></div>${chips("skills")}</div>
-      <label>模型 <span class="tiny">空着就用 pi 当前的${CAT.current ? "（" + esc(CAT.current) + "）" : ""}</span><input id="edModel" list="edModels" value="${esc(e.model)}" placeholder="provider/model-id"><datalist id="edModels">${models.map(m => `<option value="${esc(m)}">`).join("")}</datalist></label>
-      <div class="err" id="edErr"></div>
-    </div>
-    <div class="ft">${e.fresh ? "" : `<button class="p3" onclick="removeBot()">删除</button>`}<span style="flex:1"></span><button class="p2" onclick="closeEd()">取消</button><button class="p1" onclick="saveBot()">${e.fresh ? "添加并打开会话" : "保存"}</button></div>`;
-  const ct = $("edm").querySelector(".ct"); if (ct) ct.scrollTop = keepScroll;
-}
-window.saveBot = async () => {
-  keepFields(); const e = ED;
-  const b = { name: e.name.trim().toLowerCase(), label: e.label.trim(), note: e.note.trim(), model: e.model.trim(), prompt: e.prompt, tools: e.tools, skills: e.skills };
-  const r = await post(e.fresh ? "/api/bot/create" : "/api/bot/update", b);
-  if (!r.ok) { $("edErr").textContent = r.error || "没保存成功"; return; }
-  closeEd();
-  if (e.fresh) { if (r.error) alert("已添加，但会话没开：" + r.error); setFilter(b.name); }
-};
-window.removeBot = async () => {
-  const e = ED; if (!confirm(`删除 ${e.label || e.name}？只关掉它的会话，定义和对话都留着，可以恢复。`)) return;
-  const r = await post("/api/bot/remove", { name: e.name }); if (!r.ok) { $("edErr").textContent = r.error; return; }
-  closeEd(); if (filter === e.name) setFilter("all");
-};
+/* the add / edit window is in editor.js */
+
 
 /* ---------- right: plan progress ---------- */
 const LABEL = { ok: "通过", bad: "失败", wait: "等人", run: "验收中", none: "未验收" };
