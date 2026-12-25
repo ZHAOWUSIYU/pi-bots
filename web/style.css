@@ -303,3 +303,14 @@ section>h2 .add:hover{background:#f6f7f9;color:var(--txt)}
 .tl .ds{font-size:12.5px;color:var(--sub);line-height:1.55}
 .bc .s .tools{margin-left:auto;font-size:11.5px;white-space:nowrap}
 .bc .s{white-space:nowrap}
+/* a long line in a message (e.g. a system prompt) must not widen the inbox and push the buttons out of sight */
+.modal{grid-template-columns:260px minmax(0,1fr)}
+.mr{min-width:0}
+.mr .ct{min-width:0;overflow-x:hidden}
+.mr .ct .md{min-width:0}
+.mr .ct pre,.mr .ct .code pre{white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+.mr .ct table{max-width:100%}
+.mr .ct details{max-width:100%}
+.ft{flex-wrap:nowrap}
+.ft button{flex:none}
+.ft textarea{min-width:0}
