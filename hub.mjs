@@ -378,6 +378,7 @@ const server = http.createServer(async (req, res) => {
 			persist(); pushBots(); push("host", { alive: true });
 			return json(res, 200, { ok: true, opened: want.map(d => d.name) });
 		}
+		if (u.pathname === "/api/host/catalog" && req.method === "POST") { const b = await body(req); if (host?.sid === b.sid && b.catalog) catalog = b.catalog; return json(res, 200, { ok: true }); }
 		if (u.pathname === "/api/host/bye" && req.method === "POST") { const b = await body(req); if (host?.sid === b.sid) host = null; push("host", { alive: false }); pushBots(); return json(res, 200, { ok: true }); }
 		if (u.pathname === "/api/host/poll") {
 			const sid = u.searchParams.get("sid");

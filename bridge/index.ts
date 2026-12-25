@@ -258,6 +258,8 @@ export default function (pi: ExtensionAPI) {
 				if (G.__piBots.hostSid !== sid) break;
 				if (!r) { await ensureHub(); await hostHello(); await new Promise((x) => setTimeout(x, 1000)); continue; }
 				if (r.gone) { await hostHello(); continue; }
+				// MCP servers connect after start and extensions can add tools later: keep the hub's list current
+				if (ctxRef) { const c = JSON.stringify(catalog(ctxRef)); if (c !== lastCatalog) { lastCatalog = c; await call("POST", "/api/host/catalog", { sid, catalog: JSON.parse(c) }); } }
 				for (const c of r.cmds || []) {
 					if (c.op === "open") { const res = await openBot(c.name, c.sessionFile); await call("POST", "/api/host/done", { name: c.name, ...res }); }
 					else if (c.op === "close") await closeBot(c.name, c.sessionFile);
@@ -265,7 +267,8 @@ export default function (pi: ExtensionAPI) {
 			}
 		} finally { G.__piBots.polling = false; }
 	}
-	async function hostHello() { if (ctxRef) return call("POST", "/api/host/hello", { sid, catalog: catalog(ctxRef) }); }
+	let lastCatalog = "";
+	async function hostHello() { if (!ctxRef) return; const c = catalog(ctxRef); lastCatalog = JSON.stringify(c); return call("POST", "/api/host/hello", { sid, catalog: c }); }
 
 	async function botOn(ctx: ExtensionContext) {
 		if (!tabHost()) { ctx.ui.notify("Pi Bots 要会话侧栏（pi-sessions-sidebar）在这个窗口里开 bot 的会话，侧栏没有加载", "error"); return; }
@@ -333,7 +336,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("before_agent_start", async (event, ctx) => {
 		if (!on()) { delete event.systemPromptOptions.sections["bot-role"]; return; }
-		await refreshDef(ctx);
+		await refreshDef(ctx); applyTools();
 		event.systemPromptOptions.sections["bot-role"] = def?.prompt || `You are bot ${label()} (${role}).`;
 		// only the skills the definition names (none named: all that pi loaded)
 		if (def?.skills) {
