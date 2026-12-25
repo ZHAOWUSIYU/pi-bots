@@ -224,7 +224,7 @@ export default function (pi: ExtensionAPI) {
 
 	// ---------- the host: the pi window that ran /bot on opens and closes the bot sessions ----------
 	function catalog(ctx: ExtensionContext) {
-		const tools = pi.getAllTools().filter((t) => !OWN.includes(t.name) || TEAM.includes(t.name) || t.name === "run_gate").map((t) => ({ name: t.name, description: short(t.description, 200), source: (t as any).sourceInfo?.source || "" }));
+		const tools = pi.getAllTools().map((t) => ({ name: t.name, description: short(t.description, 200), source: (t as any).sourceInfo?.source || "" }));
 		const skills = pi.getCommands().filter((c) => c.source === "skill").map((c) => ({ name: c.name.replace(/^skill:/, ""), description: short(c.description || "", 200) }));
 		let models: string[] = [];
 		try { models = ctx.modelRegistry.getAvailable().map((m: any) => `${m.provider}/${m.id}`); } catch {}

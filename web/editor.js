@@ -41,28 +41,33 @@ window.edNameInput = el => { ED.nameTouched = true; ED.name = el.value; };
 window.edFilter = el => { ED.q = el.value; const box = $("edList"); if (box) box.innerHTML = listHTML(); };
 
 function avatarText() { const n = ED.label || ED.name || "?"; return /^[\u4e00-\u9fff]/.test(n) ? n[0] : (n.replace(/^[a-z]+-/i, "") || n).toUpperCase().slice(0, 2); }
+// the four tools to talk: always on for a bot, listed (locked) so you see them; the host may not report them
+const COMM_DESC = { send_to_bot: "给别的 bot 发消息", tell_user: "在网页上告诉你一件事（不用你决定）", wait_reply: "等别人回复", ask_human: "把要你决定的事放进收件箱，等你回答" };
+function commItems() { return COMM.map(n => (CAT.tools || []).find(t => t.name === n) || { name: n, description: COMM_DESC[n] }); }
 function toolItems() { return (CAT.tools || []).filter(t => !COMM.includes(t.name)); }
-function toolGroup(t) { const m = t.name.match(/^mcp__([^_]+(?:_[^_]+)*?)__/); return BASIC.includes(t.name) || t.name === "powershell" ? "基本" : TEAMT.includes(t.name) ? "团队" : m ? "MCP · " + m[1] : "其他"; }
+function toolGroup(t) { const m = t.name.match(/^mcp__([^_]+(?:_[^_]+)*?)__/); return COMM.includes(t.name) ? "说话（总是开着）" : BASIC.includes(t.name) || t.name === "powershell" ? "基本" : TEAMT.includes(t.name) ? "团队" : m ? "MCP · " + m[1] : "其他"; }
 function firstLine(s) { return String(s || "").split(/(?<=[.。])\s|\n/)[0]; }
 
 function listHTML() {
   const k = ED.tab, sel = ED[k], all = sel === null, q = (ED.q || "").toLowerCase();
-  const items = (k === "tools" ? toolItems() : (CAT.skills || [])).filter(x => !q || x.name.toLowerCase().includes(q) || String(x.description || "").toLowerCase().includes(q));
+  const items = (k === "tools" ? [...commItems(), ...toolItems()] : (CAT.skills || [])).filter(x => !q || x.name.toLowerCase().includes(q) || String(x.description || "").toLowerCase().includes(q));
   const groupOf = k === "tools" ? toolGroup : x => (x.extra ? "dv-skills" : "pi 加载的");
   const groups = [...new Set(items.map(groupOf))];
-  const order = k === "tools" ? ["基本", "团队", ...groups.filter(g => g.startsWith("MCP")).sort(), "其他"] : ["pi 加载的", "dv-skills"];
+  const order = k === "tools" ? ["说话（总是开着）", "基本", "团队", ...groups.filter(g => g.startsWith("MCP")).sort(), "其他"] : ["pi 加载的", "dv-skills"];
   if (!items.length) return `<div class="nil">${q ? "没有匹配的" : k === "tools" ? "还不知道有哪些工具：在 pi 里 /bot on 一次" : "没有找到 skills"}</div>`;
   return order.map(g => {
     const xs = items.filter(x => groupOf(x) === g); if (!xs.length) return "";
     return `<div class="lg">${g}</div>` + xs.map(x => {
-      const on = all ? (k === "skills" ? !x.extra : true) : sel.includes(x.name);
-      return `<label class="li ${on ? "on" : ""} ${all ? "ro" : ""}"><input type="checkbox" ${on ? "checked" : ""} ${all ? "disabled" : ""} onchange="edPick('${k}','${x.name}',this.checked)"><span class="sw"></span>
+      const fixed = k === "tools" && COMM.includes(x.name);
+      const on = fixed || (all ? (k === "skills" ? !x.extra : true) : sel.includes(x.name));
+      const ro = all || fixed;
+      return `<label class="li ${on ? "on" : ""} ${ro ? "ro" : ""}" ${fixed ? 'title="bot 都有，关不掉"' : ""}><input type="checkbox" ${on ? "checked" : ""} ${ro ? "disabled" : ""} onchange="edPick('${k}','${x.name}',this.checked)"><span class="sw"></span>
         <span class="nm">${esc(x.name.replace(/^mcp__.*?__/, ""))}</span><span class="ds" title="${esc(x.description || "")}">${esc(firstLine(x.description))}</span></label>`;
     }).join("");
   }).join("");
 }
 
-function countOf(k) { const v = ED[k]; return v === null ? (k === "tools" ? "默认" : "全部") : String(v.length); }
+function countOf(k) { const v = ED[k]; return v === null ? (k === "tools" ? "默认" : "全部") : String(k === "tools" ? new Set([...v, ...COMM]).size : v.length); }
 
 function panelHTML() {
   const e = ED;
@@ -70,7 +75,7 @@ function panelHTML() {
     <div class="hint">可用占位：<code>{label}</code> 显示名 · <code>{role}</code> 名字 · <code>{hub}</code> hub 目录 · <code>{dvSkills}</code> dv-skills 目录</div></div>`;
   const k = e.tab, custom = e[k] !== null;
   const seg = `<div class="seg"><button class="${custom ? "" : "on"}" onclick="edMode('${k}',false)">${k === "tools" ? "跟 pi 默认一样" : "pi 加载的全部"}</button><button class="${custom ? "on" : ""}" onclick="edMode('${k}',true)">自己选</button></div>`;
-  const lock = k === "tools" ? `<div class="lock">总是开着：发消息 · 等回复 · 告诉你 · 问你</div>` : `<div class="lock">只给它工作要用的；dv-skills 的要自己选才有</div>`;
+  const lock = k === "tools" ? "" : `<div class="lock">只给它工作要用的；dv-skills 的要自己选才有</div>`;
   return `<div class="pl"><div class="bar2">${seg}<input id="edQ" class="q" placeholder="搜索" value="${esc(e.q || "")}" oninput="edFilter(this)"></div>${lock}<div class="list" id="edList">${listHTML()}</div></div>`;
 }
 
