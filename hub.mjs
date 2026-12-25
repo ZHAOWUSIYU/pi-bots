@@ -94,7 +94,7 @@ function addFeed(item) {
 	feed.push(item); if (feed.length > 4000) feed = feed.slice(-3000);
 	persist(); push("feed", item); return item;
 }
-function botView(b) { return { sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
+function botView(b) { return { activeTools: b.tools || null, sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
 // every defined bot, with the session it runs in if it does (the page lists these, not only the live ones)
 function teamView() {
 	const live = new Map(); for (const b of bots.values()) if (!live.has(b.role) || b.lastSeen > live.get(b.role).lastSeen) live.set(b.role, b);
@@ -419,6 +419,7 @@ const server = http.createServer(async (req, res) => {
 			if (ev.type === "state") { b.state = ev.state; b.detail = ev.detail || ""; if (ev.task !== undefined) b.task = ev.task; pushBots(); }
 			else if (ev.type === "tool") addFeed({ kind: "act", by: b.role, text: ev.text, err: !!ev.err, tags: [b.role] });
 			else if (ev.type === "text") addFeed({ kind: "say", from: b.role, fromLabel: roleLabel(b), text: ev.text, tags: [b.role] });
+			else if (ev.type === "tools") { b.tools = ev.tools || []; pushBots(); }
 			else if (ev.type === "user") addFeed({ kind: "msg", from: "user", fromLabel: "你", via: "pi", to: b.role, toLabel: roleLabel(b), text: ev.text });
 			return json(res, 200, { ok: true });
 		}

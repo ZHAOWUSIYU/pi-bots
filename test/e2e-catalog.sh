@@ -19,6 +19,9 @@ for i in $(seq 1 60); do $TM capture-pane -t a -p | grep -q -F "alt+s 选会话"
 $TM send-keys -t a "/bot on" Enter
 sleep 6; echo "right after /bot on: $(cat_tools)"
 sleep 40; echo "40 s later:         $(cat_tools)"
+echo "each bot's own tools:"
+curl.exe -s $H/api/state | node.exe -e "let r='';process.stdin.on('data',d=>r+=d).on('end',()=>{const j=JSON.parse(r);for(const b of j.bots)console.log('  '+b.role+': '+(b.activeTools?b.activeTools.map(t=>t.name).join(', '):'(none reported)'))})"
+node.exe C:/Users/ZZHAO3/bot-hub/test/shot-tools.cjs $PORT
 $TM send-keys -t a "/bot off" Enter; sleep 4
 $TM send-keys -t a C-d; sleep 3
 $TM kill-session -t a 2>/dev/null

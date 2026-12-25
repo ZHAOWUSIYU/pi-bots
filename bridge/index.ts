@@ -176,6 +176,16 @@ export default function (pi: ExtensionAPI) {
 		const all = new Set(pi.getAllTools().map((t) => t.name));
 		const base = def?.tools ? def.tools : pi.getActiveTools().filter((t) => !OWN.includes(t));
 		pi.setActiveTools([...new Set([...base, ...COMM])].filter((t) => all.has(t)));
+		reportTools();
+	}
+	// what this session really has on (the page shows it when you click the bot)
+	let lastTools = "";
+	function reportTools() {
+		if (!on()) return;
+		const active = new Set(pi.getActiveTools());
+		const list = pi.getAllTools().filter((t) => active.has(t.name)).map((t) => ({ name: t.name, description: short(t.description, 240), source: (t as any).sourceInfo?.source || "" }));
+		const s = JSON.stringify(list); if (s === lastTools) return; lastTools = s;
+		report({ type: "tools", tools: list });
 	}
 	async function applyModel(ctx: ExtensionContext) {
 		const want = def?.model?.trim(); if (!want) return;
@@ -200,7 +210,8 @@ export default function (pi: ExtensionAPI) {
 		await hello(ctx);
 		defDirty = true; await refreshDef(ctx);
 		if (heartbeat) clearInterval(heartbeat);
-		heartbeat = setInterval(() => { if (on()) report({ type: "state", state: busy ? "working" : "idle" }); }, 15_000); heartbeat.unref?.();
+		heartbeat = setInterval(() => { if (on()) { report({ type: "state", state: busy ? "working" : "idle" }); reportTools(); } }, 15_000); heartbeat.unref?.();
+		lastTools = ""; reportTools();
 		void pollLoop();
 		ctx.ui.setStatus?.("bot-bridge", `bot: ${label()} · http://127.0.0.1:${PORT}/`);
 	}

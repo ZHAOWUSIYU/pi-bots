@@ -31,10 +31,20 @@ function drawBots() {
       : `<span class="dot"></span><span class="off">会话没开</span>${b.defined && S.host ? ` <a class="lnk" onclick="event.stopPropagation();openBot('${b.role}')">打开</a>` : ""}`;
     return `<div class="bc ${filter === b.role ? 'sel' : ''}" onclick="setFilter('${filter === b.role ? 'all' : b.role}')">
       <div class="av" style="background:${color(b.role)}">${esc(initial(b.role))}</div>
-      <div style="min-width:0;flex:1"><div class="n">${esc(name(b.role))}</div><div class="m">${esc(sub)}</div><div class="s">${status}</div></div>
+      <div style="min-width:0;flex:1"><div class="n">${esc(name(b.role))}</div><div class="m">${esc(sub)}</div><div class="s">${status}${b.activeTools ? `<a class="lnk tools" onclick="event.stopPropagation();showTools('${b.role}')" title="看它此刻开着的工具">${b.activeTools.length} 工具</a>` : ""}</div></div>
       ${b.defined ? `<button class="gear" title="设置：提示词、工具、skills、模型" onclick="event.stopPropagation();editBot('${b.role}')">设置</button>` : ""}</div>`;
   }).join("") + goneHTML(gone);
 }
+// the tools a bot really has on right now, as its session reports them
+window.showTools = role => {
+  const b = S.bots.find(x => x.role === role); if (!b?.activeTools) return;
+  const grp = t => /^mcp__/.test(t.name) ? "MCP · " + t.name.split("__")[1] : ["send_to_bot", "tell_user", "wait_reply", "ask_human"].includes(t.name) ? "说话" : ["run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"].includes(t.name) ? "团队" : t.source === "builtin" ? "基本" : "扩展";
+  const groups = [...new Set(b.activeTools.map(grp))].sort((x, y) => ["基本", "说话", "团队", "扩展"].indexOf(x) - ["基本", "说话", "团队", "扩展"].indexOf(y));
+  $("edm").innerHTML = `<div class="ehd"><div><h2>${esc(name(role))} 的工具 · ${b.activeTools.length}</h2><div class="f">它的会话此刻实际开着的工具${b.alive ? "" : "（会话没开，这是上次的）"}</div></div><button class="x" onclick="closeEd()">✕</button></div>
+    <div class="tl">${groups.map(g => `<div class="lg">${esc(g)}</div>` + b.activeTools.filter(t => grp(t) === g).map(t => `<div class="tr"><span class="nm">${esc(t.name.replace(/^mcp__.*?__/, ""))}</span><span class="ds">${esc(t.description)}</span></div>`).join("")).join("")}</div>
+    <div class="eft"><span style="flex:1"></span><button class="p2" onclick="closeEd();editBot('${role}')">改工具</button><button class="p1" onclick="closeEd()">关闭</button></div>`;
+  $("ed").classList.add("show");
+};
 function goneHTML(gone) {
   if (!gone.length) return "";
   return `<div class="gone"><div class="gh2">已删除</div>${gone.map(b => `<div class="gi"><span>${esc(b.label)}</span><a class="lnk" onclick="restoreBot('${b.role}')">恢复</a></div>`).join("")}</div>`;

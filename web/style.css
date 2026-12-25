@@ -295,3 +295,11 @@ section>h2 .add:hover{background:#f6f7f9;color:var(--txt)}
 .eft button{border:0;border-radius:8px;padding:0 18px;height:36px;cursor:pointer;font-size:13px;font-weight:600}
 .eft .err{color:var(--bad);font-size:12.5px}
 .p3{background:#fdf2f1;color:var(--bad)}
+
+.tl{flex:1;overflow:auto;padding:4px 24px 16px}
+.tl .tr{display:grid;grid-template-columns:200px 1fr;gap:12px;padding:7px 8px;border-radius:8px;align-items:baseline}
+.tl .tr:hover{background:#f6f7f9}
+.tl .nm{font:12.5px "Cascadia Mono",Consolas,monospace;color:var(--txt);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl .ds{font-size:12.5px;color:var(--sub);line-height:1.55}
+.bc .s .tools{margin-left:auto;font-size:11.5px;white-space:nowrap}
+.bc .s{white-space:nowrap}
