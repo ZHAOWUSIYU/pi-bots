@@ -230,3 +230,41 @@ section>h2{font-size:13px;font-weight:600;margin:0;height:46px;padding:0 16px;bo
 .mg .src{font-size:11.5px;color:var(--mute);line-height:1.5;margin:-2px 0 4px}
 .mg .src code{font-size:11px;padding:0 4px}
 .mg .bar{margin-top:6px}
+/* ---------- the team: add / edit a bot ---------- */
+section>h2 .add{border:1px solid var(--line);background:#fff;border-radius:999px;padding:1px 10px;font-size:12px;color:var(--sub);cursor:pointer;font-weight:400}
+section>h2 .add:hover{background:#f6f7f9;color:var(--txt)}
+.bc .gear{border:0;background:transparent;color:var(--mute);font-size:12px;cursor:pointer;padding:2px 6px;border-radius:6px;opacity:0;transition:.15s;flex:none}
+.bc:hover .gear{opacity:1}.bc .gear:hover{background:#eceef2;color:var(--txt)}
+.lnk{color:var(--run);cursor:pointer;margin-left:4px}
+.lnk:hover{text-decoration:underline}
+.hostoff{font-size:12px;color:#a0640f;background:#fff8ee;border:1px solid #f4dfbf;border-radius:8px;padding:7px 10px;margin:0 2px 10px;line-height:1.6}
+.gone{margin-top:14px;border-top:1px solid var(--line2);padding-top:8px}
+.gone .gh2{font-size:12px;color:var(--mute);margin:0 4px 4px}
+.gone .gi{display:flex;justify-content:space-between;font-size:12.5px;color:var(--mute);padding:2px 6px}
+#ed{position:fixed;inset:0;background:rgba(30,34,44,.38);display:none;align-items:center;justify-content:center;z-index:35;backdrop-filter:blur(3px)}
+#ed.show{display:flex;animation:fade .2s}
+.edm{width:min(860px,94vw);height:min(820px,92vh);background:#fff;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 70px rgba(20,25,40,.25);animation:pop .22s}
+.edm .hd{padding:20px 26px 12px;border-bottom:1px solid var(--line2);display:flex;justify-content:space-between;align-items:flex-start}
+.edm .hd .k{font-size:12px;font-weight:600;color:var(--run)}
+.edm .hd h2{margin:2px 0 0;font-size:19px;font-weight:600}
+.edm .hd .f{font-size:12px;color:var(--mute);margin-top:2px}
+.edm .ct{overflow:auto;flex:1;padding:16px 26px}
+.edm .ft{padding:12px 26px;border-top:1px solid var(--line2);display:flex;gap:8px;align-items:center}
+.edm .ft button{border:0;border-radius:8px;padding:0 18px;height:38px;cursor:pointer;font-size:13px;font-weight:600}
+.p3{background:#fdf2f1;color:var(--bad)}
+.edf label{display:block;font-size:12.5px;color:var(--sub);font-weight:600;margin-bottom:14px}
+.edf input:not([type]),.edf input[list],.edf textarea{display:block;width:100%;margin-top:5px;border:1px solid var(--line);border-radius:8px;padding:7px 10px;font:inherit;font-weight:400;font-size:13.5px;color:var(--txt);outline:none;background:#fff}
+.edf input:disabled{background:#f6f7f9;color:var(--mute)}
+.edf input:focus,.edf textarea:focus{border-color:#c8cdd6}
+.edf textarea{height:260px;resize:vertical;font:12.5px/1.6 "Cascadia Mono",Consolas,monospace}
+.edf .r3{display:grid;grid-template-columns:1fr 1fr 1.6fr;gap:12px}
+.edf .blk{margin-bottom:16px}
+.edf .bt{font-size:12.5px;color:var(--sub);font-weight:600;margin-bottom:6px}
+.edf .allck{font-weight:400;font-size:12.5px;margin-bottom:6px;display:flex;gap:6px;align-items:center}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips.dim{opacity:.45}
+.chip{display:inline-flex!important;align-items:center;gap:4px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font:12px "Cascadia Mono",Consolas,monospace!important;color:var(--sub)!important;cursor:pointer;margin:0!important;background:#fff;transition:.12s}
+.chip input{display:none}
+.chip.on{background:#eef3fe;border-color:#c6d6fb;color:#2f5fd0!important}
+.chip i{font-style:normal;color:var(--mute);font-size:10.5px}
+.edf .err{color:var(--bad);font-size:12.5px;min-height:18px}

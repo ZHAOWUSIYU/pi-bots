@@ -13,7 +13,7 @@
   <div class="ctrl"><button id="bInbox" class="zero" title="快捷键 I">收件箱<span class="badge" id="badge">0</span></button></div>
 </header>
 <main>
-  <section><h2>Bots</h2><div class="scroll" id="bots"></div></section>
+  <section><h2><span>Bots</span><button class="add" id="bAdd" title="添加一个 bot">+ 添加</button></h2><div class="scroll" id="bots"></div></section>
   <section class="feedsec">
     <h2><span>动态</span><span class="tabs" id="tabs"></span></h2>
     <div class="scroll" id="feed"></div>
@@ -29,6 +29,7 @@
   <div class="ml"><h3>收件箱</h3><div class="lst" id="ilist"></div><div class="keys">↑↓ 切换 · Enter 主操作 · Esc 关闭<br>审查时 bot 照常在后台干活</div></div>
   <div class="mr" id="idetail"></div>
 </div></div>
+<div id="ed"><div class="edm" id="edm"></div></div>
 <div id="lightbox" onclick="this.classList.remove('show')"><img alt=""></div>
 <script src="/web/vendor/marked.min.js"></script>
 <script src="/web/vendor/purify.min.js"></script>

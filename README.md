@@ -5,62 +5,73 @@ The pi sessions are the bots. A web page shows what they do and lets you talk to
 session sidebar and your pi settings stay as they are.
 
 ```
-pi window: 监管 (/bot boss)        pi window: DV-A (/bot dv-a)
-        └──── bot-bridge ────┐  ┌──── bot-bridge ────┘
-                            bot-hub  (127.0.0.1:8815)
-                               │
-                          web page  http://127.0.0.1:8815/
+one pi window (with the session sidebar)                web page http://127.0.0.1:8815/
+  your session ── /bot on                               ┌───────────────────────────────┐
+  ├─ 监管   (background session, sidebar shows it)       │ bots · + 添加 · 设置          │
+  ├─ DV-A   (background session)          ── bot-hub ── │ feed, inbox, plan progress    │
+  └─ DV-B … (added on the page or by the supervisor)    └───────────────────────────────┘
 ```
+
+A bot is defined by one file, `bots/<name>.md`: a short header (label, note, model, tools, skills) and the system
+prompt. The page edits these files; you can also edit them by hand. A change takes effect from the bot's next turn.
 
 ## Parts
 
 | Path | What it is |
 |---|---|
-| `bridge/index.ts` | **bot-bridge**, a pi extension. Adds the `/bot` command and the bot tools. Does nothing in a session that never ran `/bot`. |
-| `hub.mjs` | **bot-hub**, a small local server: passes messages between sessions, keeps the feed, the inbox and the plan progress, runs the acceptance check, serves the page. Started by the first bot session if it is not running. Listens on 127.0.0.1 only. |
-| `roles/boss.md`, `roles/worker.md` | What the supervisor and the members are told (added to the system prompt). `roles/<name>.md` overrides it for one bot. |
-| `web/` | The page: bots on the left, live feed in the middle with an input box, plan progress on the right, the inbox as a window in the middle of the screen. |
-| `config.example.json` | Where dv-skills is and which modules can be accepted. Copy to `config.json` and edit. |
-| `test/e2e.mjs` | Two real pi sessions (RPC mode) do one case end to end. |
+| `bridge/index.ts` | **bot-bridge**, a pi extension: the `/bot` command, the bot tools, and opening the bot sessions as background tabs of the session sidebar. Does nothing in a session that is not a bot. |
+| `hub.mjs` | **bot-hub**, a small local server: the bot definitions, messages between sessions, the feed, the inbox, the plan progress, the acceptance check, the page. Started by bot-bridge if it is not running. Listens on 127.0.0.1 only. |
+| `lib/def.mjs` | Reads and writes `bots/<name>.md`; finds skills on disk. |
+| `bots/` | Your bot definitions (not in git). Made from `roles/boss.md` and `roles/worker.md` the first time. |
+| `roles/` | The default system prompts of the supervisor and of a member; a new bot on the page starts from `worker.md`. |
+| `web/` | The page: bots on the left (add, settings, remove, restore), live feed in the middle with an input box, plan progress on the right, the inbox as a window in the middle of the screen. |
+| `config.example.json` | Where dv-skills is, which modules can be accepted, `skillDirs` (extra skill folders a bot can be given; default the dv-skills `skills/`). Copy to `config.json`. |
+| `test/` | `team.mjs` (hub API, no pi), `e2e-team.sh` (a real pi window in tmux: /bot on, add, edit, remove, the supervisor proposes a bot), `e2e.mjs` (supervisor and DV-A do one case), `formats.mjs` (every message format). |
 
 ## Install
 
 1. Copy `config.example.json` to `config.json` and set `dvSkills` (the dv-skills checkout) and `wslEnv`
    (what to run in WSL before the gate, e.g. putting Verilator 5.x on PATH).
-2. Add the extension to `~/.pi/agent/settings.json`:
+2. Add the extension to `~/.pi/agent/settings.json`, next to the session sidebar (pi-sessions-sidebar), which
+   bot-bridge needs to open the bot sessions in the same pi window:
    ```json
    "extensions": ["C:/path/to/bot-hub/bridge/index.ts"]
    ```
-3. Open a new pi session (or `/reload` an open one).
+3. Restart pi.
 
 ## Use
 
-In a pi session:
-
 | Command | Effect |
 |---|---|
-| `/bot boss` | this session is the supervisor (监管) |
-| `/bot dv-a` | this session is member `dv-a` (any name; it can take any kind of work) |
-| `/bot off` | back to a normal session |
-| `/bot` | show the current role |
+| `/bot on` | Start Pi Bots: the hub, the page in your browser, and every bot that is not removed as a background session in this pi window (the supervisor first). The session you typed it in stays as it is. |
+| `/bot off` | Close the bot sessions. Definitions and conversations stay; the next `/bot on` continues them. |
+| `/bot` | Show which bots there are and whether they run. |
+| `/bot as <name>` | Make this very session the bot `<name>` (for scripts and RPC mode, where there is no sidebar). |
 
-The role is stored in the session and comes back on resume. Then open http://127.0.0.1:8815/ .
+On the page:
+- **+ 添加**: name, label, one line about it, system prompt, tools, skills, model. The session opens at once; the
+  sidebar lists it with a coloured `bot` mark (yellow for the supervisor).
+- **设置** (on a bot, when you point at it): the same fields; saving takes effect from its next turn. **删除** closes
+  its session; it is listed under 已删除 with **恢复**.
+- Tabs: **全部** shows everything and lets you choose who to send to; the tab of one bot shows only that bot.
+- The inbox (key `I`) opens in the middle of the screen; ↑↓ to move, Enter for the main button, Esc to close.
 
-On the page: the tab **全部** shows everything and lets you choose who to send to; the tab of one bot shows
-only that bot and sends to it. The inbox (key `I`) opens in the middle of the screen; ↑↓ to move, Enter for the
-main button, Esc to close.
+All bots run in this one pi window: closing it stops them, and the next `/bot on` continues their sessions.
+A message to a bot whose session is not open is kept and handed over when it opens.
 
 ## Tools the bots get
 
-Only a session that ran `/bot` gets these; `/bot off` takes them away again.
+The four tools to talk are always on for a bot. The others are given in its definition; any bot can be given any of them.
 
 | Tool | Who | What it does |
 |---|---|---|
-| `send_to_bot(to, text, images?)` | all | Send a message to another bot (`boss`, `dv-a`, …). Returns at once. To `user` it works like `tell_user`. |
-| `tell_user(text, title?, images?)` | all | A message to you that needs no decision: it shows in the feed, not in the inbox. |
-| `wait_reply(minutes)` | all | Wait until someone writes to this session, then return the message. No tokens are used while waiting. |
-| `ask_human(kind, title, body, options, images?)` | all | Put a decision in the web inbox and wait for the answer. |
-| `run_gate(module, case, code)` | supervisor | Acceptance check by scripts: dv-skills `gate.py` (judge files, approved plan, check_plan, check_code, then its own simulation and the log compared with the plan row by row). Only this result changes the plan progress. |
+| `send_to_bot(to, text, images?)` | always | Send a message to another bot (`boss`, `dv-a`, …). Returns at once. To `user` it works like `tell_user`. |
+| `tell_user(text, title?, images?)` | always | A message to you that needs no decision: it shows in the feed, not in the inbox. |
+| `wait_reply(minutes)` | always | Wait until someone writes to this session, then return the message. No tokens are used while waiting. |
+| `ask_human(kind, title, body, options, images?)` | always | Put a decision in the web inbox and wait for the answer. |
+| `create_bot` / `update_bot` / `remove_bot` (name, reason, label, prompt, tools, skills, model, note) | by definition (the supervisor by default) | Propose a bot, a change, or to close one. It goes to your inbox with the full definition; approving does it; the answer comes back to the bot. |
+| `list_bots()` | by definition | The bots, their tools and skills, and what a bot can be given. |
+| `run_gate(module, case, code)` | by definition (the supervisor by default) | Acceptance check by scripts: dv-skills `gate.py` (judge files, approved plan, check_plan, check_code, then its own simulation and the log compared with the plan row by row). Only this result changes the plan progress. |
 
 Text in messages and inbox items is Markdown (GitHub style): tables, task lists, code blocks with highlighting
 and a copy button, `mermaid` blocks (flowchart, sequence, state, class, gantt, pie, timeline) and

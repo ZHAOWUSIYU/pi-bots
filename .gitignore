@@ -8,3 +8,7 @@ test/*.png
 test/*.jsonl
 test/*.log
 node_modules/
+# bot definitions are yours (their prompts may name your projects); roles/ has the templates
+bots/
+test/e2e-team/
+test/e2e-run/

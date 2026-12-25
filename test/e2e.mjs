@@ -1,5 +1,5 @@
 // End-to-end test: two real pi sessions (RPC mode, with sessions saved like normal) run bot-bridge.
-// One is the supervisor, one is DV-A for tmr. A message from "the person" goes to the supervisor; we watch the hub.
+// One is the supervisor, one is DV-A (made bots with /bot as, since RPC mode has no sidebar to open them). A message from "the person" goes to the supervisor; we watch the hub.
 //   node test/e2e.mjs [--model provider/id] [--minutes 15]
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -12,13 +12,15 @@ const H = "http://127.0.0.1:" + (process.env.BOT_HUB_PORT || 8815);
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : d; };
 const MODEL = arg("--model", "");
 const MINUTES = Number(arg("--minutes", 15));
-const CWD = path.join(ROOT, "work");
+// its own folder and session store, so the test sessions do not show in your sidebar
+const CWD = path.join(HERE, "e2e-run");
+const SESSIONS = path.join(CWD, "sessions");
 fs.mkdirSync(CWD, { recursive: true });
 const post = (p, b) => fetch(H + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) }).then(r => r.json());
 const env = { ...process.env }; delete env.PI_SESSION_FILE; delete env.PI_SESSION_ID; delete env.PI_CODING_AGENT;
 
 function startPi(name) {
-	const args = ["--mode", "rpc", "--name", name];  // bot-bridge comes from settings.json like in a normal pi session
+	const args = ["--mode", "rpc", "--name", name, "--session-dir", SESSIONS];  // bot-bridge comes from settings.json like in a normal pi session
 	if (MODEL) args.push("--model", MODEL);
 	const p = spawn(process.platform === "win32" ? "pi.cmd" : "pi", args, { cwd: CWD, env, shell: process.platform === "win32", stdio: ["pipe", "pipe", "pipe"] });
 	let buf = "";
@@ -36,8 +38,8 @@ function startPi(name) {
 for (const f of fs.readdirSync(HERE)) if (/\.(stderr\.log|events\.jsonl)$/.test(f)) fs.rmSync(path.join(HERE, f));
 const boss = startPi("监管"), dva = startPi("DV-A tmr");
 await new Promise(r => setTimeout(r, 6000));
-boss.send({ id: "b1", type: "prompt", message: "/bot boss" });
-dva.send({ id: "a1", type: "prompt", message: "/bot dv-a tmr" });
+boss.send({ id: "b1", type: "prompt", message: "/bot as boss" });
+dva.send({ id: "a1", type: "prompt", message: "/bot as dv-a" });
 let st;
 for (let i = 0; i < 40; i++) {
 	await new Promise(r => setTimeout(r, 500));

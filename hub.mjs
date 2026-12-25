@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { NAME_RE, readDef, writeDef, listDefs, scanSkills } from "./lib/def.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.BOT_HUB_PORT || 8815);
@@ -22,6 +23,12 @@ const DATA = process.env.BOT_HUB_DATA || path.join(HERE, "data");
 const CFG_FILE = fs.existsSync(path.join(HERE, "config.json")) ? path.join(HERE, "config.json") : path.join(HERE, "config.example.json");
 const CFG = JSON.parse(fs.readFileSync(CFG_FILE, "utf8"));
 const IDLE_EXIT_MS = 12 * 3600_000;
+const DEFS = process.env.BOT_HUB_DEFS || path.join(HERE, "bots");
+const DEFAULTS = path.join(HERE, "roles");   // what a new definition starts from
+// skills a bot can be given besides the ones pi loads: config skillDirs (default: the skills of the dv-skills checkout)
+const SKILL_DIRS = (CFG.skillDirs || (CFG.dvSkills ? [path.join(CFG.dvSkills, "skills")] : [])).map(d => path.resolve(d));
+let extraSkills = []; let extraAt = 0;
+function hubSkills() { if (Date.now() - extraAt > 30_000) { extraSkills = scanSkills(SKILL_DIRS); extraAt = Date.now(); } return extraSkills; }
 fs.mkdirSync(DATA, { recursive: true });
 const FILES = path.join(DATA, "files");
 fs.mkdirSync(FILES, { recursive: true });
@@ -63,20 +70,22 @@ const pollers = new Map();       // sid -> [res]
 const waiters = [];              // {sid, role, since, res, timer}
 let feed = [];                   // what the page shows, newest last
 let todos = [];                  // what the person is asked
-let progress = {};               // module -> {features:[{id,title,risk,rows:[..],st,ev}], cases:{}}
+let progress = {};
+let members = {};                // bot name -> {sessionFile, removed, opening}
+// progress: module -> {features:[{id,title,risk,rows:[..],st,ev}], cases:{}}
 let seq = 0;
 const sse = new Set();
 let lastActivity = Date.now();
 
 function load(name, dflt) { try { return JSON.parse(fs.readFileSync(path.join(DATA, name), "utf8")); } catch { return dflt; } }
 function save(name, v) { fs.writeFileSync(path.join(DATA, name) + ".tmp", JSON.stringify(v)); fs.renameSync(path.join(DATA, name) + ".tmp", path.join(DATA, name)); }
-feed = load("feed.json", []); todos = load("todos.json", []); progress = load("progress.json", {});
+feed = load("feed.json", []); todos = load("todos.json", []); progress = load("progress.json", {}); members = load("members.json", {});
 // items from before titles were cleaned: give them a clean title once
 for (const t of todos) if (/[#*`|]|\n/.test(t.title || "")) t.title = titleOf(t.title, 60);
 seq = Math.max(0, ...feed.map(f => f.seq || 0), ...todos.map(t => t.seq || 0));
 let dirty = false;
 function persist() { dirty = true; }
-setInterval(() => { if (!dirty) return; dirty = false; save("feed.json", feed.slice(-3000)); save("todos.json", todos); save("progress.json", progress); }, 1000).unref();
+setInterval(() => { if (!dirty) return; dirty = false; save("feed.json", feed.slice(-3000)); save("todos.json", todos); save("progress.json", progress); save("members.json", members); }, 1000).unref();
 
 function now() { return Date.now(); }
 function push(type, data) { const line = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`; for (const r of sse) r.write(line); }
@@ -86,8 +95,89 @@ function addFeed(item) {
 	persist(); push("feed", item); return item;
 }
 function botView(b) { return { sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
-function pushBots() { push("bots", [...bots.values()].map(botView)); }
-function roleLabel(b) { return b.role === "boss" ? "监管" : b.role === "user" ? "你" : (b.role || "").toUpperCase(); }
+// every defined bot, with the session it runs in if it does (the page lists these, not only the live ones)
+function teamView() {
+	const live = new Map(); for (const b of bots.values()) if (!live.has(b.role) || b.lastSeen > live.get(b.role).lastSeen) live.set(b.role, b);
+	const defs = listDefs(DEFS);
+	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), role: d.name, label: d.label || defaultLabel(d.name), color: d.color || "", note: d.note || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
+	for (const [role, b] of live) if (!defs.some(d => d.name === role)) out.push({ ...botView(b), label: defaultLabel(role), defined: false });
+	return out;
+}
+function defaultLabel(role) { return role === "boss" ? "监管" : role === "user" ? "你" : String(role || "").toUpperCase(); }
+function pushBots() { push("bots", teamView()); }
+function roleLabel(b) { if (b.role === "boss" || b.role === "user") return defaultLabel(b.role); try { return readDef(DEFS, b.role)?.label || defaultLabel(b.role); } catch { return defaultLabel(b.role); } }
+
+// ---------- the team: definitions, members, the pi window that hosts them ----------
+// members.json: name -> {sessionFile, removed, opening}. The host is the pi session that ran /bot on;
+// it opens and closes the bots' sessions (as background tabs in the same pi window).
+let host = null;                 // {sid, lastSeen}
+let catalog = null;              // what the host pi has: {tools:[{name,description}], skills:[{name,description}], models:["provider/id"]}
+const hostQueue = [];            // commands for the host: {op:"open"|"close", name, sessionFile?}
+const hostPollers = [];
+function hostAlive() { return host && now() - host.lastSeen < 40_000; }
+function hostCmd(cmd) {
+	hostQueue.push(cmd);
+	const ps = hostPollers.splice(0); for (const res of ps) { clearTimeout(res._t); json(res, 200, { cmds: hostQueue.splice(0) }); }
+}
+function seedDefs() {
+	// first run: the supervisor, and DV-A from the old /bot dv-a, so nothing that worked is lost
+	if (listDefs(DEFS).length) return;
+	const seed = (name, file, extra) => { let prompt = ""; try { prompt = fs.readFileSync(path.join(DEFAULTS, file), "utf8"); } catch {} writeDef(DEFS, { name, ...extra, prompt }); };
+	seed("boss", "boss.md", { label: "监管", note: "派活 · 验收", tools: ["read", "bash", "grep", "find", "ls", "run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"] });
+	seed("dv-a", "worker.md", { label: "DV-A", note: "写 case", tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], skills: ["code-rules", "check-code"] });
+}
+function defError(d, isNew) {
+	if (!NAME_RE.test(d.name || "")) return "名字只能用小写字母、数字和 -，字母开头，最多 24 个字符（例如 dv-b）";
+	if (["user", "all", "on", "off"].includes(d.name)) return `${d.name} 不能当名字`;
+	if (isNew && readDef(DEFS, d.name)) return `已经有 ${d.name} 了`;
+	if (!String(d.prompt || "").trim()) return "系统提示词不能空";
+	return "";
+}
+function cleanDef(b) {
+	const list = v => v === null || v === undefined ? undefined : (Array.isArray(v) ? v : String(v).split(",")).map(x => String(x).trim()).filter(Boolean);
+	return { name: String(b.name || "").trim().toLowerCase(), label: String(b.label || "").trim(), color: String(b.color || "").trim(), model: String(b.model || "").trim(), note: String(b.note || "").trim(), tools: list(b.tools), skills: list(b.skills), prompt: String(b.prompt || "") };
+}
+function openMember(name) {
+	const m = members[name] ||= {}; m.removed = false; m.opening = true; persist();
+	if (!hostAlive()) { m.opening = false; pushBots(); return { ok: false, error: "没有打开 Pi Bots 的 pi 窗口：先在 pi 里输入 /bot on" }; }
+	hostCmd({ op: "open", name, sessionFile: m.sessionFile || "" }); pushBots();
+	setTimeout(() => { if (m.opening) { m.opening = false; pushBots(); } }, 60_000).unref?.();
+	return { ok: true };
+}
+function createBot(d, by) {
+	const err = defError(d, true); if (err) return { ok: false, error: err };
+	writeDef(DEFS, d); members[d.name] = { removed: false }; persist();
+	addFeed({ kind: "note", text: `${by} 添加了 bot ${d.label || defaultLabel(d.name)}`, tags: [d.name] });
+	const r = openMember(d.name); pushBots();
+	return { ok: true, name: d.name, opened: r.ok, error: r.ok ? undefined : r.error };
+}
+function updateBot(d, by) {
+	const old = readDef(DEFS, d.name); if (!old) return { ok: false, error: `没有 ${d.name}` };
+	const merged = { ...old }; for (const k of ["label", "color", "model", "note", "tools", "skills", "prompt"]) if (d[k] !== undefined) merged[k] = d[k];
+	const err = defError(merged, false); if (err) return { ok: false, error: err };
+	writeDef(DEFS, merged);
+	addFeed({ kind: "note", text: `${by} 改了 ${merged.label || defaultLabel(d.name)} 的定义（下一轮生效）`, tags: [d.name] });
+	const b = findRole(d.name); if (b) deliverCtl(b.sid, { op: "def" });
+	pushBots(); return { ok: true };
+}
+function removeBot(name, by) {
+	if (!readDef(DEFS, name)) return { ok: false, error: `没有 ${name}` };
+	const m = members[name] ||= {}; m.removed = true; m.opening = false; persist();
+	if (hostAlive()) hostCmd({ op: "close", name, sessionFile: m.sessionFile || "" });
+	addFeed({ kind: "note", text: `${by} 删除了 ${roleLabel({ role: name })}（定义和对话都留着，可以恢复）`, tags: [name] });
+	pushBots(); return { ok: true };
+}
+// the definition as the bridge uses it: placeholders filled in
+function defFor(role) {
+	const d = readDef(DEFS, role); if (!d) return null;
+	const label = d.label || defaultLabel(role);
+	const fill = t => String(t || "").replaceAll("{role}", role).replaceAll("{name}", role).replaceAll("{label}", label).replaceAll("{module_note}", "").replaceAll("{module}", "").replaceAll("{hub}", HERE.split(path.sep).join("/")).replaceAll("{dvSkills}", CFG.dvSkills || "");
+	const piSkills = new Set((catalog?.skills || []).filter(x => !x.extra).map(x => x.name));
+	const skillFiles = (d.skills || []).filter(n => !piSkills.has(n)).map(n => hubSkills().find(x => x.name === n)).filter(Boolean);
+	return { ...d, label, prompt: fill(d.prompt), skillFiles };
+}
+// a control message for a bot session (not shown to the model): e.g. its definition changed
+function deliverCtl(sid, ctl) { deliver(sid, { seq: 0, ctl }); }
 function findRole(role) {
 	const r = String(role || "").toLowerCase();
 	let best = null;
@@ -138,11 +228,21 @@ function wakeWaiters(toRole, msg) {
 	}
 }
 function withFiles(m) { return { ...m, images: (m.images || []).map(i => ({ ...i, file: path.join(FILES, path.basename(i.url)) })) }; }
+// messages for a defined bot whose session is not up yet; handed over when it says hello
+const held = new Map();          // role -> [message]
 function send(from, to, text, extra = {}, images = []) {
+	to = String(to || "").toLowerCase();
 	const target = findRole(to);
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
-	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target ? roleLabel(target) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
-	if (!target) { addFeed({ kind: "note", text: `找不到 ${to}（它要先在 pi 里 /bot ${to}）`, tags: [fromBot.role] }); return { ok: false, error: `no session has role ${to}` }; }
+	const defined = !target && readDef(DEFS, to);
+	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
+	if (!target && defined) {
+		const q = held.get(to) || []; q.push({ seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text, images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) }); held.set(to, q);
+		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
+		else if (!members[to]?.opening) openMember(to);
+		return { ok: true, seq: item.seq, delivered: false, held: true };
+	}
+	if (!target) { addFeed({ kind: "note", text: `没有叫 ${to} 的 bot`, tags: [fromBot.role] }); return { ok: false, error: `no bot named ${to}` }; }
 	if (!target.waiting) deliver(target.sid, { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text, images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) });
 	wakeWaiters(target.role, item);
 	return { ok: true, seq: item.seq, delivered: !target.waiting };
@@ -233,15 +333,78 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
-		if (u.pathname === "/api/state") return json(res, 200, { bots: [...bots.values()].map(botView), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/state") return json(res, 200, { bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		// ---- the team ----
+		if (u.pathname === "/api/def/session") return json(res, 200, { ok: true, def: defFor(String(u.searchParams.get("name") || "")) });
+		if (u.pathname === "/api/def" && req.method === "GET") {
+			const n = u.searchParams.get("name") || "";
+			const d = readDef(DEFS, n);
+			if (d) return json(res, 200, { ok: true, def: d });
+			// a template for a new bot: the member role text
+			let prompt = ""; try { prompt = fs.readFileSync(path.join(DEFAULTS, "worker.md"), "utf8"); } catch {}
+			return json(res, 200, { ok: true, def: { name: n, prompt, tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], skills: [] }, fresh: true });
+		}
+		if (u.pathname === "/api/catalog") { const c = catalog || { tools: [], skills: [], models: [] }; const have = new Set(c.skills.map(x => x.name)); return json(res, 200, { ok: true, ...c, skills: [...c.skills, ...hubSkills().filter(x => !have.has(x.name)).map(x => ({ name: x.name, description: x.description, extra: true, from: x.dir }))] }); }
+		if (u.pathname === "/api/bot/create" && req.method === "POST") { const b = await body(req); return json(res, 200, createBot(cleanDef(b), "你")); }
+		if (u.pathname === "/api/bot/update" && req.method === "POST") { const b = await body(req); const d = cleanDef(b); for (const k of Object.keys(d)) if (b[k] === undefined) delete d[k]; d.name = String(b.name || "").toLowerCase(); return json(res, 200, updateBot(d, "你")); }
+		if (u.pathname === "/api/bot/remove" && req.method === "POST") { const b = await body(req); return json(res, 200, removeBot(String(b.name || ""), "你")); }
+		if (u.pathname === "/api/bot/open" && req.method === "POST") { const b = await body(req); if (!readDef(DEFS, b.name)) return json(res, 200, { ok: false, error: "没有这个 bot" }); return json(res, 200, openMember(b.name)); }
+		// a bot (the supervisor) asks to add, change or remove a bot: it goes to the inbox, you decide
+		if (u.pathname === "/api/bot/request" && req.method === "POST") {
+			const b = await body(req); const bot = bots.get(b.sid);
+			const op = b.op; const d = cleanDef(b.def || {});
+			if (op === "create") { const err = defError(d, true); if (err) return json(res, 200, { ok: false, error: err }); }
+			else if (!readDef(DEFS, d.name)) return json(res, 200, { ok: false, error: `没有 ${d.name}` });
+			if (op === "update") for (const k of Object.keys(d)) if (b.def[k] === undefined) delete d[k];
+			const who = bot ? roleLabel(bot) : "?";
+			const title = op === "create" ? `添加 bot ${d.label || defaultLabel(d.name)}` : op === "update" ? `修改 ${roleLabel({ role: d.name })} 的定义` : `删除 ${roleLabel({ role: d.name })}`;
+			const list = v => v === undefined ? "（不变）" : v.length ? v.map(x => "`" + x + "`").join(" ") : "（无）";
+			const body2 = op === "remove" ? `**理由**：${b.reason || "（没写）"}\n\n删除只关掉它的会话，定义和对话都留着。` :
+				`**理由**：${b.reason || "（没写）"}\n\n| 项 | 内容 |\n|---|---|\n| 名字 | \`${d.name}\`${d.label ? " · " + d.label : ""} |\n| 工具 | ${list(d.tools)} |\n| skills | ${list(d.skills)} |\n| 模型 | ${d.model === undefined ? "（不变）" : d.model || "（默认）"} |\n\n` +
+				(d.prompt !== undefined ? `<details open><summary>系统提示词</summary>\n\n\`\`\`markdown\n${d.prompt.replace(/```/g, "ˋˋˋ")}\n\`\`\`\n</details>` : "");
+			const t = { id: "t" + (++seq), seq, kind: op === "create" ? "添加 bot" : op === "update" ? "修改 bot" : "删除 bot", title, body: body2, images: [], from: bot?.role || "?", fromLabel: who, module: "", options: ["批准", "不同意"], at: now(), done: false, action: { op, def: d } };
+			todos.push(t); persist(); push("todo", t);
+			addFeed({ kind: "note", text: `${who} 交给你：${title}`, tags: [t.from] });
+			return json(res, 200, { ok: true, id: t.id, seq: t.seq });
+		}
+		// the pi window that ran /bot on
+		if (u.pathname === "/api/host/hello" && req.method === "POST") {
+			const b = await body(req); const first = !hostAlive() || host.sid !== b.sid;
+			host = { sid: b.sid, lastSeen: now() }; if (b.catalog) catalog = b.catalog;
+			seedDefs();
+			// bring back every member that is not removed (the supervisor first)
+			const want = first ? listDefs(DEFS).filter(d => !members[d.name]?.removed).sort((a, b2) => (a.name === "boss" ? -1 : b2.name === "boss" ? 1 : 0)) : [];
+			for (const d of want) { const m = members[d.name] ||= {}; const live = findRole(d.name); if (live && now() - live.lastSeen < 30_000) continue; m.opening = true; hostQueue.push({ op: "open", name: d.name, sessionFile: m.sessionFile || "" }); }
+			persist(); pushBots(); push("host", { alive: true });
+			return json(res, 200, { ok: true, opened: want.map(d => d.name) });
+		}
+		if (u.pathname === "/api/host/bye" && req.method === "POST") { const b = await body(req); if (host?.sid === b.sid) host = null; push("host", { alive: false }); pushBots(); return json(res, 200, { ok: true }); }
+		if (u.pathname === "/api/host/poll") {
+			const sid = u.searchParams.get("sid");
+			if (!host || host.sid !== sid) return json(res, 200, { cmds: [], gone: true });
+			host.lastSeen = now();
+			if (hostQueue.length) return json(res, 200, { cmds: hostQueue.splice(0) });
+			res._t = setTimeout(() => { const i = hostPollers.indexOf(res); if (i >= 0) hostPollers.splice(i, 1); json(res, 200, { cmds: [] }); }, 20_000);
+			hostPollers.push(res); req.on("close", () => { clearTimeout(res._t); const i = hostPollers.indexOf(res); if (i >= 0) hostPollers.splice(i, 1); });
+			return;
+		}
+		if (u.pathname === "/api/host/done" && req.method === "POST") {
+			const b = await body(req); const m = members[b.name] ||= {};
+			m.opening = false; if (b.sessionFile) m.sessionFile = b.sessionFile; persist();
+			if (!b.ok) addFeed({ kind: "note", text: `${roleLabel({ role: b.name })} 的会话没开起来：${b.error || "未知原因"}`, tags: [b.name] });
+			pushBots(); return json(res, 200, { ok: true });
+		}
 		if (u.pathname === "/api/hello" && req.method === "POST") {
 			const b = await body(req);
 			const old = bots.get(b.sid) || {};
 			const fresh = { ...old, ...b, role: String(b.role || old.role || "").toLowerCase(), lastSeen: now(), state: old.state || "idle" };
-			bots.set(b.sid, fresh); pushBots(); pushProgress();
+			bots.set(b.sid, fresh);
+			if (fresh.role && fresh.sessionFile) { const m = members[fresh.role] ||= {}; m.sessionFile = fresh.sessionFile; m.opening = false; persist(); }
+			const h = held.get(fresh.role); if (h?.length) { held.delete(fresh.role); for (const m of h) deliver(b.sid, m); }
+			pushBots(); pushProgress();
 			const lastNote = [...feed].reverse().find(f => f.kind === "note" && f.tags?.[0] === fresh.role && /上线|下线/.test(f.text));
 			if ((!old.role || old.role !== fresh.role) && !(lastNote && /上线/.test(lastNote.text))) addFeed({ kind: "note", text: `${roleLabel(fresh)} 上线`, tags: [fresh.role] });
-			return json(res, 200, { ok: true, modules: Object.keys(CFG.modules) });
+			return json(res, 200, { ok: true, modules: Object.keys(CFG.modules), def: defFor(fresh.role) });
 		}
 		if (u.pathname === "/api/bye" && req.method === "POST") {
 			const b = await body(req); const x = bots.get(b.sid);
@@ -317,7 +480,13 @@ const server = http.createServer(async (req, res) => {
 			let imgs = [];
 			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
 			t.done = true; t.choice = b.choice; t.answer = t.options[b.choice] ?? String(b.choice); t.note = b.note || ""; t.answerImages = imgs.map(({ file, ...v }) => v); t.answeredAt = now(); persist(); push("todo", t);
-			const text = `【收件箱回复】${t.title}：${t.answer}${t.note ? "。" + t.note : ""}`;
+			let did = "";
+			if (t.action && Number(b.choice) === 0) {
+				const a = t.action, r0 = a.op === "create" ? createBot(a.def, "你批准后，" + t.fromLabel) : a.op === "update" ? updateBot(a.def, "你批准后，" + t.fromLabel) : removeBot(a.def.name, "你批准后，" + t.fromLabel);
+				did = r0.ok ? (a.op === "create" ? `已添加 ${a.def.name}${r0.opened ? "，会话正在打开" : "（" + (r0.error || "会话没打开") + "）"}` : a.op === "update" ? `已修改 ${a.def.name}，它下一轮生效` : `已删除 ${a.def.name}`) : `没做成：${r0.error}`;
+				t.result = did; persist(); push("todo", t);
+			}
+			const text = `【收件箱回复】${t.title}：${t.answer}${did ? "（" + did + "）" : ""}${t.note ? "。" + t.note : ""}`;
 			const r = send("user", t.from, text, { todo: t.id }, imgs);
 			return json(res, 200, { ok: true, sent: r });
 		}
@@ -326,6 +495,8 @@ const server = http.createServer(async (req, res) => {
 	} catch (e) { json(res, 500, { error: String(e?.message || e) }); }
 });
 server.on("error", e => { console.error(String(e)); process.exit(1); });
+// sessions made bots before definitions existed (/bot boss, /bot dv-a) find theirs at once
+seedDefs();
 server.listen(PORT, "127.0.0.1", () => console.log(`bot-hub http://127.0.0.1:${PORT}/`));
 setInterval(() => {
 	let changed = false;
