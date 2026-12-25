@@ -23,6 +23,38 @@ const CFG_FILE = fs.existsSync(path.join(HERE, "config.json")) ? path.join(HERE,
 const CFG = JSON.parse(fs.readFileSync(CFG_FILE, "utf8"));
 const IDLE_EXIT_MS = 12 * 3600_000;
 fs.mkdirSync(DATA, { recursive: true });
+const FILES = path.join(DATA, "files");
+fs.mkdirSync(FILES, { recursive: true });
+const IMG_EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/svg+xml": ".svg" };
+const IMG_MIME = Object.fromEntries(Object.entries(IMG_EXT).map(([m, e]) => [e, m]));
+// an image is kept as a file; messages carry {id, name, mime, url, file}
+function saveImage(img) {
+	let data, mime = img.mime || "image/png", name = img.name || "";
+	if (img.path) {
+		const f = img.path.replace(/^file:\/\/\/?/, "");
+		data = fs.readFileSync(f); name = name || path.basename(f);
+		mime = IMG_MIME[path.extname(f).toLowerCase()] || mime;
+	} else if (img.data) {
+		const m = String(img.data).match(/^data:([^;]+);base64,(.*)$/s);
+		if (m) { mime = m[1]; data = Buffer.from(m[2], "base64"); } else data = Buffer.from(String(img.data), "base64");
+	} else throw new Error("image needs path or data");
+	if (!IMG_EXT[mime]) throw new Error("not an image type: " + mime);
+	if (data.length > 15 * 1024 * 1024) throw new Error("image larger than 15 MB");
+	const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+	const file = path.join(FILES, id + IMG_EXT[mime]);
+	fs.writeFileSync(file, data);
+	return { id, name: name || id + IMG_EXT[mime], mime, url: `/files/${id}${IMG_EXT[mime]}`, file, size: data.length };
+}
+function saveImages(list) { return (list || []).slice(0, 12).map(saveImage); }
+// a short, clean title from a markdown text: first heading or first sentence, markup removed
+function titleOf(text, max = 40) {
+	const lines = String(text || "").replace(/```[\s\S]*?```/g, " ").split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+	const h = lines.find(l => /^#{1,6}\s/.test(l));
+	let t = (h || lines.find(l => !/^\|/.test(l) && !/^[-*_]{3,}$/.test(l)) || "").replace(/^#{1,6}\s+/, "").replace(/^[-*>]\s+/, "");
+	t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]/g, "").replace(/<[^>]+>/g, "").trim();
+	if (!h) t = t.split(/(?<=[。！？!?])/)[0];
+	return t.length > max ? t.slice(0, max) + "…" : t || "（无标题）";
+}
 
 // ---------- state ----------
 const bots = new Map();          // sid -> {sid, role, module, name, pid, state, detail, task, lastSeen, sessionFile, cwd}
@@ -39,6 +71,8 @@ let lastActivity = Date.now();
 function load(name, dflt) { try { return JSON.parse(fs.readFileSync(path.join(DATA, name), "utf8")); } catch { return dflt; } }
 function save(name, v) { fs.writeFileSync(path.join(DATA, name) + ".tmp", JSON.stringify(v)); fs.renameSync(path.join(DATA, name) + ".tmp", path.join(DATA, name)); }
 feed = load("feed.json", []); todos = load("todos.json", []); progress = load("progress.json", {});
+// items from before titles were cleaned: give them a clean title once
+for (const t of todos) if (/[#*`|]|\n/.test(t.title || "")) t.title = titleOf(t.title, 60);
 seq = Math.max(0, ...feed.map(f => f.seq || 0), ...todos.map(t => t.seq || 0));
 let dirty = false;
 function persist() { dirty = true; }
@@ -71,7 +105,8 @@ function loadModule(mod) {
 	const rows = {};
 	for (const c of plan.cases) for (const r of c.rows) rows[r.id] = old.rows?.[r.id] || { case: c.name, features: r.features, st: "none" };
 	const features = feats.features.filter(f => f.status === "已确认" || f.status === "已纠正").map(f => ({ id: f.id, title: f.title, risk: f.risk }));
-	progress[mod] = { features, rows, cases: plan.cases.map(c => ({ name: c.name, rows: c.rows.map(r => r.id) })), notPlanned: Array.isArray(plan.not_planned) ? plan.not_planned.map(n => n.feature || n.id) : Object.keys(plan.not_planned || {}) };
+	progress[mod] = { features, rows, cases: plan.cases.map(c => ({ name: c.name, rows: c.rows.map(r => r.id) })), notPlanned: Array.isArray(plan.not_planned) ? plan.not_planned.map(n => n.feature || n.id) : Object.keys(plan.not_planned || {}),
+		planFile: path.join(m.dir, "plan.json").split(path.sep).join("/"), lastBy: old.lastBy || "", acceptedBy: old.acceptedBy || "", lastAt: old.lastAt || 0, lastOk: old.lastOk };
 	persist(); return progress[mod];
 }
 function featureState(mod) {
@@ -85,7 +120,7 @@ function featureState(mod) {
 		return { ...f, st, ev };
 	});
 }
-function progressView() { const out = {}; for (const m of Object.keys(CFG.modules)) { if (!progress[m]?.features?.length) try { loadModule(m); } catch (e) { console.error("module", m, e.message); continue; } out[m] = { features: featureState(m), lastBy: progress[m].lastBy || "", lastAt: progress[m].lastAt || 0 }; } return out; }
+function progressView() { const out = {}; for (const m of Object.keys(CFG.modules)) { if (!progress[m]?.features?.length || !progress[m].planFile) try { loadModule(m); } catch (e) { console.error("module", m, e.message); continue; } const p = progress[m]; out[m] = { features: featureState(m), planFile: p.planFile, lastBy: p.lastBy || "", acceptedBy: p.acceptedBy || "", lastAt: p.lastAt || 0, lastOk: p.lastOk }; } return out; }
 function pushProgress() { push("progress", progressView()); }
 
 // ---------- delivery ----------
@@ -99,15 +134,16 @@ function wakeWaiters(toRole, msg) {
 	for (let i = waiters.length - 1; i >= 0; i--) {
 		const w = waiters[i];
 		const b = bots.get(w.sid);
-		if (b && b.role === toRole && msg.seq > w.since) { clearTimeout(w.timer); waiters.splice(i, 1); json(w.res, 200, { replies: [msg] }); }
+		if (b && b.role === toRole && msg.seq > w.since) { clearTimeout(w.timer); waiters.splice(i, 1); json(w.res, 200, { replies: [withFiles(msg)] }); }
 	}
 }
-function send(from, to, text, extra = {}) {
+function withFiles(m) { return { ...m, images: (m.images || []).map(i => ({ ...i, file: path.join(FILES, path.basename(i.url)) })) }; }
+function send(from, to, text, extra = {}, images = []) {
 	const target = findRole(to);
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
-	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target ? roleLabel(target) : to, text, ...extra });
+	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target ? roleLabel(target) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
 	if (!target) { addFeed({ kind: "note", text: `找不到 ${to}（它要先在 pi 里 /bot ${to}）`, tags: [fromBot.role] }); return { ok: false, error: `no session has role ${to}` }; }
-	if (!target.waiting) deliver(target.sid, { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text });
+	if (!target.waiting) deliver(target.sid, { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text, images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) });
 	wakeWaiters(target.role, item);
 	return { ok: true, seq: item.seq, delivered: !target.waiting };
 }
@@ -122,7 +158,7 @@ function runGate(sid, mod, caseName, code) {
 		const owner = author ? findRole(author) : null;
 		if (owner) owner.sims = (owner.sims || 0) + 1;
 		const p = loadModule(mod);
-		p.lastBy = owner?.role || ""; p.lastAt = now();
+		p.lastBy = owner?.role || ""; p.acceptedBy = b?.role || ""; p.lastAt = now();
 		const caseRows = p.cases.find(c => c.name === caseName)?.rows || [];
 		const before = Object.fromEntries(caseRows.map(id => [id, { st: p.rows[id].st, why: p.rows[id].why }]));
 		for (const id of caseRows) p.rows[id].st = "run";
@@ -160,6 +196,7 @@ function runGate(sid, mod, caseName, code) {
 			}
 			// rows check_log did not report keep what they had: a run stopped by an earlier check proves nothing about them
 			for (const id of caseRows) if (p.rows[id].st === "run") Object.assign(p.rows[id], pass ? { st: "ok", why: "" } : before[id]);
+			p.lastOk = pass;
 			persist();
 			const g = feed.find(f => f.gid === gid);
 			if (g) { g.rows = rows; g.status = pass ? "pass" : "fail"; g.secs = Math.round((now() - t0) / 1000); g.raw = text.slice(-6000); persist(); push("feedUpdate", g); }
@@ -184,6 +221,12 @@ const server = http.createServer(async (req, res) => {
 			const f = path.join(HERE, "web", u.pathname === "/" ? "index.html" : u.pathname.slice(5));
 			if (!f.startsWith(path.join(HERE, "web"))) return json(res, 404, {});
 			res.writeHead(200, { "content-type": MIME[path.extname(f)] || "application/octet-stream", "cache-control": "no-store" });
+			return res.end(fs.readFileSync(f));
+		}
+		if (req.method === "GET" && u.pathname.startsWith("/files/")) {
+			const f = path.join(FILES, path.basename(u.pathname));
+			if (!fs.existsSync(f)) return json(res, 404, {});
+			res.writeHead(200, { "content-type": IMG_MIME[path.extname(f).toLowerCase()] || "application/octet-stream", "cache-control": "max-age=86400", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'" });
 			return res.end(fs.readFileSync(f));
 		}
 		if (u.pathname === "/api/stream") {
@@ -229,14 +272,16 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/send" && req.method === "POST") {
 			const b = await body(req);
-			return json(res, 200, send(b.from || "user", b.to, b.text));
+			let imgs = [];
+			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
+			return json(res, 200, send(b.from || "user", b.to, b.text || "", {}, imgs));
 		}
 		if (u.pathname === "/api/wait") {
 			const sid = u.searchParams.get("sid"); const b = bots.get(sid);
 			if (!b) return json(res, 200, { replies: [], error: "unknown session" });
 			const since = Number(u.searchParams.get("since") || 0);
 			const timeout = Math.min(30 * 60_000, Number(u.searchParams.get("timeout") || 600_000));
-			const got = feed.filter(f => f.kind === "msg" && f.to === b.role && f.seq > since);
+			const got = feed.filter(f => f.kind === "msg" && f.to === b.role && f.seq > since).map(withFiles);
 			if (got.length) return json(res, 200, { replies: got });
 			b.waiting = true; pushBots();
 			const w = { sid, since, res, timer: setTimeout(() => { const i = waiters.indexOf(w); if (i >= 0) waiters.splice(i, 1); b.waiting = false; json(res, 200, { replies: [], timeout: true }); }, timeout) };
@@ -250,9 +295,18 @@ const server = http.createServer(async (req, res) => {
 			req.setTimeout(0); res.setTimeout(0);
 			return json(res, 200, await runGate(b.sid, b.module, b.case, b.code));
 		}
+		if (u.pathname === "/api/tell" && req.method === "POST") {
+			const b = await body(req); const bot = bots.get(b.sid);
+			let imgs = [];
+			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
+			const it = addFeed({ kind: "msg", from: bot?.role || "?", fromLabel: bot ? roleLabel(bot) : "?", to: "user", toLabel: "你", title: b.title || titleOf(b.text), autoTitle: !b.title, text: b.text || "", images: imgs.length ? imgs.map(({ file, ...v }) => v) : undefined, tags: [bot?.role] });
+			return json(res, 200, { ok: true, seq: it.seq });
+		}
 		if (u.pathname === "/api/ask" && req.method === "POST") {
 			const b = await body(req); const bot = bots.get(b.sid);
-			const t = { id: "t" + (++seq), seq, kind: b.kind || "问题", title: b.title, body: b.body || "", from: bot?.role || "?", fromLabel: bot ? roleLabel(bot) : "?", module: b.module || bot?.module || "", options: b.options?.length ? b.options : ["同意", "不同意"], at: now(), done: false };
+			let imgs = [];
+			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
+			const t = { id: "t" + (++seq), seq, kind: b.kind || "问题", title: titleOf(b.title || b.body, 60), body: b.body || "", images: imgs.map(({ file, ...v }) => v), from: bot?.role || "?", fromLabel: bot ? roleLabel(bot) : "?", module: b.module || bot?.module || "", options: b.options?.length ? b.options : ["同意", "不同意"], at: now(), done: false };
 			todos.push(t); persist(); push("todo", t);
 			addFeed({ kind: "note", text: `${t.fromLabel} 交给你：${t.title}`, tags: [t.from] });
 			return json(res, 200, { ok: true, id: t.id, seq: t.seq });
@@ -260,9 +314,11 @@ const server = http.createServer(async (req, res) => {
 		if (u.pathname === "/api/answer" && req.method === "POST") {
 			const b = await body(req); const t = todos.find(x => x.id === b.id);
 			if (!t || t.done) return json(res, 200, { ok: false });
-			t.done = true; t.choice = b.choice; t.answer = t.options[b.choice] ?? String(b.choice); t.note = b.note || ""; t.answeredAt = now(); persist(); push("todo", t);
+			let imgs = [];
+			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
+			t.done = true; t.choice = b.choice; t.answer = t.options[b.choice] ?? String(b.choice); t.note = b.note || ""; t.answerImages = imgs.map(({ file, ...v }) => v); t.answeredAt = now(); persist(); push("todo", t);
 			const text = `【收件箱回复】${t.title}：${t.answer}${t.note ? "。" + t.note : ""}`;
-			const r = send("user", t.from, text, { todo: t.id });
+			const r = send("user", t.from, text, { todo: t.id }, imgs);
 			return json(res, 200, { ok: true, sent: r });
 		}
 		if (u.pathname === "/api/reset" && req.method === "POST") { feed = []; todos = []; progress = {}; persist(); push("reload", {}); return json(res, 200, { ok: true }); }

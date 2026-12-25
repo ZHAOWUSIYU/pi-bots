@@ -56,10 +56,19 @@ Only a session that ran `/bot` gets these; `/bot off` takes them away again.
 
 | Tool | Who | What it does |
 |---|---|---|
-| `send_to_bot(to, text)` | all | Send a message to another bot (`boss`, `dv-a`, …) or to `user` (goes to the inbox). Returns at once. |
+| `send_to_bot(to, text, images?)` | all | Send a message to another bot (`boss`, `dv-a`, …). Returns at once. To `user` it works like `tell_user`. |
+| `tell_user(text, title?, images?)` | all | A message to you that needs no decision: it shows in the feed, not in the inbox. |
 | `wait_reply(minutes)` | all | Wait until someone writes to this session, then return the message. No tokens are used while waiting. |
-| `ask_human(kind, title, body, options)` | all | Put a decision in the web inbox and wait for the answer. `body` is markdown. |
+| `ask_human(kind, title, body, options, images?)` | all | Put a decision in the web inbox and wait for the answer. |
 | `run_gate(module, case, code)` | supervisor | Acceptance check by scripts: dv-skills `gate.py` (judge files, approved plan, check_plan, check_code, then its own simulation and the log compared with the plan row by row). Only this result changes the plan progress. |
+
+Text in messages and inbox items is Markdown (GitHub style): tables, task lists, code blocks with highlighting
+and a copy button, `mermaid` blocks (flowchart, sequence, state, class, gantt, pie, timeline) and
+`<details>` to fold long logs. `images` are paths of local image files; the hub copies them to `data/files/`.
+You can send images to a bot too: paste, drop or pick them in the message box or the inbox answer box; the bot
+gets them as images, not as paths. The page renders with local copies of marked, DOMPurify, mermaid and
+highlight.js (`web/vendor/`, see `LICENSES.md`), so it works offline; HTML in messages is sanitized and mermaid
+runs with `securityLevel: "strict"`.
 
 How a message arrives: bot-bridge in the receiving session collects it from the hub and puts it in as user
 input that starts with `【来自 …】`. If that session is in `wait_reply`, the tool returns it; if it is idle, a new
@@ -72,11 +81,16 @@ the running turn.
 in the checkout cannot change the judge. The case file the bot wrote is passed in as it is. One run of the dv-skills
 demo timer takes about 20–40 s.
 
+Where the plan comes from: not from a bot. It is the module's `plan.json` in dv-skills (written with plan-fill
+and approved by a person). The panel shows its path and who handed in and accepted the last case. Note: this
+demo runs `gate.py approve` itself before each check; with a real module that step should be yours.
+
 ## Test
 
 ```sh
 node hub.mjs &                  # or let the first bot session start it
 node test/e2e.mjs --minutes 15  # two pi sessions in RPC mode: you → supervisor → member writes a case → run_gate
+node test/formats.mjs [a.png]   # a test bot posts every message format and one inbox item
 ```
 
 ## Notes

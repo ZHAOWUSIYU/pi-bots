@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <title>Pi Bots</title>
 <link rel="icon" href="data:,">
+<link rel="stylesheet" href="/web/vendor/hl-github.min.css">
 <link rel="stylesheet" href="/web/style.css">
 </head>
 <body>
@@ -13,10 +14,13 @@
 </header>
 <main>
   <section><h2>Bots</h2><div class="scroll" id="bots"></div></section>
-  <section>
+  <section class="feedsec">
     <h2><span>动态</span><span class="tabs" id="tabs"></span></h2>
     <div class="scroll" id="feed"></div>
-    <div class="say"><span class="to" id="toWrap"><select id="sayTo"></select></span><input id="sayIn" placeholder="输入消息，Enter 发送"><button id="sayBtn">发送</button></div>
+    <div class="att" id="sayAtt"></div>
+    <div class="say"><span class="to" id="toWrap"><select id="sayTo"></select></span>
+      <button id="sayPick" class="pick" type="button" title="加图片（也可以直接粘贴或拖进来）">图片</button><input type="file" id="sayFile" accept="image/*" multiple hidden>
+      <input id="sayIn" placeholder="输入消息，Enter 发送；可粘贴图片"><button id="sayBtn">发送</button></div>
   </section>
   <section><h2><span>计划进度</span><span class="tiny" id="ltot"></span></h2><div class="scroll" id="ledger"></div></section>
 </main>
@@ -25,6 +29,12 @@
   <div class="ml"><h3>收件箱</h3><div class="lst" id="ilist"></div><div class="keys">↑↓ 切换 · Enter 主操作 · Esc 关闭<br>审查时 bot 照常在后台干活</div></div>
   <div class="mr" id="idetail"></div>
 </div></div>
+<div id="lightbox" onclick="this.classList.remove('show')"><img alt=""></div>
+<script src="/web/vendor/marked.min.js"></script>
+<script src="/web/vendor/purify.min.js"></script>
+<script src="/web/vendor/highlight.min.js"></script>
+<script src="/web/vendor/mermaid.min.js"></script>
+<script src="/web/render.js"></script>
 <script src="/web/app.js"></script>
 </body>
 </html>

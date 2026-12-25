@@ -36,11 +36,13 @@ function drawLedger() {
   let tot = 0, ok = 0;
   $("ledger").innerHTML = Object.entries(S.progress).map(([m, p]) => {
     const fs = p.features, k = fs.filter(f => f.st === "ok").length; tot += fs.length; ok += k;
-    return `<div class="mg"><div class="mh"><span>${esc(m)}</span><span class="tiny">${k} / ${fs.length}</span></div>
+    const src = `<div class="src">计划：<code title="人批准并锁定的计划；bot 只能读，不能改">${esc(p.planFile || "plan.json")}</code>（你批准的）</div>` +
+      (p.lastAt ? `<div class="src">最近：${p.lastBy ? `${esc(name(p.lastBy))} 交的 case，` : ""}${esc(name(p.acceptedBy || "boss"))} 验收${p.lastOk === false ? "没过" : p.lastOk ? "通过" : ""} · ${hm(p.lastAt)}</div>` : `<div class="src">还没有验收过</div>`);
+    return `<div class="mg"><div class="mh"><span>${esc(m)}</span><span class="tiny">${k} / ${fs.length}</span></div>${src}
     <div class="bar"><i style="width:${fs.length ? k / fs.length * 100 : 0}%"></i></div>
     ${fs.map(f => `<div class="fp" title="${LABEL[f.st] || f.st}"><span class="dot ${f.st}"></span><div><div class="t"><b>${esc(f.id)}</b>${esc(f.title)}</div><div class="ev">${esc(f.ev)}</div></div></div>`).join("")}</div>`;
   }).join("") || `<div class="empty-bots">还没有计划</div>`;
-  $("ltot").textContent = tot ? `${ok} / ${tot}` : "";
+  $("ltot").textContent = Object.keys(S.progress).length > 1 && tot ? `${ok} / ${tot}` : "";
 }
 
 /* ---------- middle: tabs and "send to" ---------- */
@@ -92,7 +94,10 @@ function itemHTML(it) {
     const to = it.kind === "msg" && it.to ? `给 ${esc(name(it.to))}` : "";
     const via = it.via === "pi" ? "在 pi 窗口" : "";
     const meta = [to, via, hm(it.at)].filter(Boolean).join(" · ");
-    return `<div class="msg ${cls}"><div class="av" style="background:${color(who)}">${initial(who)}</div><div class="body"><div class="who"><b>${esc(name(who))}</b>${meta}</div><div class="bub md ${String(it.text).length > 700 ? 'long' : ''}">${md(it.text)}</div></div></div>`;
+    const title = it.to === "user" && it.title && !it.autoTitle ? `<div class="ttl">${esc(it.title)}</div>` : "";
+    const body = it.text ? `<div class="md">${renderMD(it.text)}</div>` : "";
+    const big = String(it.text || "").length > 900 || /```mermaid/.test(it.text || "");
+    return `<div class="msg ${cls} ${it.to === "user" ? "to-me" : ""}"><div class="av" style="background:${color(who)}">${initial(who)}</div><div class="body"><div class="who"><b>${esc(name(who))}</b>${meta}</div><div class="bub ${big ? 'wide' : ''}">${title}${body}${renderImages(it.images)}</div></div></div>`;
   }
   if (it.kind === "act") return `<div class="act ${it.err ? 'err' : ''}" title="${esc(it.text)}"><span class="pt" style="background:${it.err ? 'var(--bad)' : color(it.by)}"></span>${esc(it.text)}</div>`;
   if (it.kind === "gate") return `<div class="gate" id="g${it.gid}">${gateHTML(it)}</div>`;
@@ -102,34 +107,10 @@ function addItem(it) {
   const stick = nearBottom();
   $("feed").insertAdjacentHTML("beforeend", itemHTML(it));
   const el = $("feed").lastElementChild; el.dataset.b = tagsOf(it); show(el);
+  hydrate(el).then(() => { if (stick) scroll(true); });
   if (stick) scroll(true);
 }
 function updateItem(it) { const el = $("g" + it.gid); if (el) el.innerHTML = gateHTML(it); else addItem(it); scroll(); }
-
-/* ---------- small markdown ---------- */
-function md(s) {
-  const inl = x => esc(x).replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
-  return String(s || "").split(/```/).map((b, i) => {
-    if (i % 2) return `<pre><code>${esc(b.replace(/^\w*\n/, ""))}</code></pre>`;
-    const lines = b.split("\n"), out = [];
-    for (let k = 0; k < lines.length; k++) {
-      const l = lines[k]; let m;
-      if (/^\s*\|.*\|\s*$/.test(l) && /^\s*\|[\s:|-]+\|\s*$/.test(lines[k + 1] || "")) {
-        const cells = x => x.trim().replace(/^\||\|$/g, "").split("|").map(c => inl(c.trim()));
-        let t = `<table><tr>${cells(l).map(c => `<th>${c}</th>`).join("")}</tr>`; k += 2;
-        while (k < lines.length && /^\s*\|.*\|\s*$/.test(lines[k])) { t += `<tr>${cells(lines[k]).map(c => `<td>${c}</td>`).join("")}</tr>`; k++; }
-        k--; out.push(t + "</table>"); continue;
-      }
-      if ((m = l.match(/^(#{1,4})\s+(.*)/))) out.push(`<h3>${inl(m[2])}</h3>`);
-      else if ((m = l.match(/^\s*(?:[-*•]|\d+[.)])\s+(.*)/))) out.push(`<div class="li">${inl(m[1])}</div>`);
-      else if (l.trim()) out.push(`<div>${inl(l)}</div>`);
-      else if (out.length && out[out.length - 1] !== "<div style=\"height:6px\"></div>") out.push(`<div style="height:6px"></div>`);
-    }
-    while (out.length && out[out.length - 1].includes("height:6px")) out.pop();
-    while (out.length && out[0].includes("height:6px")) out.shift();
-    return out.join("");
-  }).join("");
-}
 
 /* ---------- inbox ---------- */
 function pending() { return S.todos.filter(t => !t.done); }
@@ -147,41 +128,75 @@ function closeInbox() { $("ov").classList.remove("show"); }
 window.closeInbox = closeInbox;
 function renderInbox() {
   const list = [...pending(), ...S.todos.filter(t => t.done).reverse()];
-  $("ilist").innerHTML = list.length ? list.map(t => `<div class="it ${cls(t)} ${t.done ? 'done' : ''} ${t.id === selId ? 'sel' : ''}" onclick="pick('${t.id}')"><div class="k">${esc(t.kind)}${t.done ? ' · 已处理' : ''}</div><div class="t">${esc(t.title)}</div><div class="f">${esc(name(t.from))} · ${hm(t.at)}</div></div>`).join("") : '<div class="tiny" style="padding:10px">还没有待办</div>';
+  const pend = pending(), done = S.todos.filter(t => t.done).reverse();
+  const row = t => `<div class="it ${cls(t)} ${t.done ? 'done' : ''} ${t.id === selId ? 'sel' : ''}" onclick="pick('${t.id}')"><div class="k"><span class="kd"></span>${esc(t.kind)}<span class="when">${esc(name(t.from))} · ${hm(t.at)}</span></div><div class="t">${esc(t.title)}</div><div class="pv">${esc(preview(t.body))}</div>${t.done ? `<div class="ans">你选了：${esc(t.answer)}</div>` : ""}</div>`;
+  $("ilist").innerHTML = (pend.length ? `<div class="grp">待处理 · ${pend.length}</div>` + pend.map(row).join("") : '<div class="grp">没有待处理的事</div>') + (done.length ? `<div class="grp">已处理</div>` + done.map(row).join("") : "");
   const t = S.todos.find(x => x.id === selId);
   if (!t) { $("idetail").innerHTML = `<div class="hd"><div></div><button class="x" onclick="closeInbox()">✕</button></div><div class="empty">没有要你处理的事</div>`; return; }
   const kc = cls(t) ? "var(--bad)" : "var(--wait)";
   $("idetail").innerHTML = `<div class="hd"><div><div class="k" style="color:${kc}">${esc(t.kind)}</div><h2>${esc(t.title)}</h2><div class="f">来自 ${esc(name(t.from))} · ${hm(t.at)}</div></div><button class="x" onclick="closeInbox()" title="Esc">✕</button></div>
-   <div class="ct md">${md(t.body)}</div>
+   <div class="ct"><div class="md">${renderMD(t.body)}</div>${renderImages(t.images)}</div>
    <div class="ft">${t.done ? `<div class="doneNote">你选了：${esc(t.answer)}${t.note ? `（${esc(t.note)}）` : ""}</div>` :
-      `<textarea id="note" placeholder="可选：留一句话（选第一项以外的要写理由）"></textarea>` + t.options.map((o, i) => `<button class="${i ? 'p2' : 'p1'}" onclick="decide('${t.id}',${i})">${esc(o)}</button>`).join("")}</div>`;
+      `<textarea id="note" placeholder="可选：留一句话，也可以粘贴图片（选第一项以外的要写理由）"></textarea>` + t.options.map((o, i) => `<button class="${i ? 'p2' : 'p1'}" onclick="decide('${t.id}',${i})">${esc(o)}</button>`).join("")}</div>
+   <div class="att" id="noteAtt"></div>`;
+  hydrate($("idetail"));
+  const note = $("note"); if (note) { note.onpaste = e => pasteInto(e, noteImgs, "noteAtt"); drawAtt(noteImgs, "noteAtt"); }
 }
-window.pick = id => { selId = id; renderInbox(); };
+function preview(body) { return String(body || "").replace(/```[\s\S]*?```/g, " [代码] ").replace(/[#*>|`_-]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 70); }
+window.pick = id => { selId = id; noteImgs.length = 0; renderInbox(); };
 window.decide = async (id, i) => {
   const t = S.todos.find(x => x.id === id); if (!t || t.done) return;
   const box = $("note"), note = (box?.value || "").trim();
   if (i > 0 && !note && t.options.length > 1) { box.focus(); box.style.borderColor = "var(--bad)"; box.placeholder = "这一项要写一句理由"; return; }
-  await fetch("/api/answer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, choice: i, note }) });
+  await fetch("/api/answer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, choice: i, note, images: noteImgs.map(x => ({ data: x.data, name: x.name })) }) });
+  noteImgs.length = 0;
 };
 $("bInbox").onclick = () => $("ov").classList.contains("show") ? closeInbox() : openInbox();
 $("ov").onclick = e => { if (e.target.id === "ov") closeInbox(); };
 document.addEventListener("keydown", e => {
   const open = $("ov").classList.contains("show");
+  if (e.key === "Escape" && $("lightbox").classList.contains("show")) { $("lightbox").classList.remove("show"); return; }
   if (!open) { if ((e.key === "i" || e.key === "I") && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { openInbox(); e.preventDefault(); } return; }
-  if (e.key === "Escape") closeInbox();
+  if (e.key === "Escape") { if ($("lightbox").classList.contains("show")) $("lightbox").classList.remove("show"); else closeInbox(); }
   else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     const list = [...pending(), ...S.todos.filter(t => t.done).reverse()], k = list.findIndex(t => t.id === selId);
     const n = list[(k + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length]; if (n) { selId = n.id; renderInbox(); } e.preventDefault();
-  } else if (e.key === "Enter" && document.activeElement.id !== "note") { const t = S.todos.find(x => x.id === selId); if (t && !t.done) decide(selId, 0); e.preventDefault(); }
+  } else if (e.key === "Enter" && !/TEXTAREA|INPUT/.test(document.activeElement.tagName)) { const t = S.todos.find(x => x.id === selId); if (t && !t.done) decide(selId, 0); e.preventDefault(); }
 });
+
+/* ---------- images the person adds ---------- */
+const sayImgs = [], noteImgs = [];
+function readImg(file) { return new Promise(r => { const fr = new FileReader(); fr.onload = () => r({ data: fr.result, name: file.name || "粘贴的图片.png" }); fr.readAsDataURL(file); }); }
+async function addFiles(files, list, box) {
+  for (const f of files) if (/^image\//.test(f.type) && list.length < 8) list.push(await readImg(f));
+  drawAtt(list, box);
+}
+function pasteInto(e, list, box) {
+  const files = [...(e.clipboardData?.files || [])].filter(f => /^image\//.test(f.type));
+  if (files.length) { e.preventDefault(); addFiles(files, list, box); }
+}
+function drawAtt(list, box) {
+  const el = $(box); if (!el) return;
+  el.innerHTML = list.map((x, i) => `<span class="thumb"><img src="${x.data}" alt=""><button type="button" title="去掉" data-i="${i}">×</button></span>`).join("");
+  el.querySelectorAll("button").forEach(b => (b.onclick = () => { list.splice(+b.dataset.i, 1); drawAtt(list, box); }));
+  el.classList.toggle("has", list.length > 0);
+}
 
 /* ---------- say ---------- */
 async function say() {
-  const to = $("sayTo")?.value, text = $("sayIn").value.trim(); if (!to || !text) return;
-  $("sayIn").value = "";
-  const r = await (await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ from: "user", to, text }) })).json();
+  const to = $("sayTo")?.value, text = $("sayIn").value.trim(); if (!to || (!text && !sayImgs.length)) return;
+  const images = sayImgs.map(x => ({ data: x.data, name: x.name }));
+  $("sayIn").value = ""; sayImgs.length = 0; drawAtt(sayImgs, "sayAtt");
+  const r = await (await fetch("/api/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ from: "user", to, text, images }) })).json();
   if (!r.ok) { $("sayIn").value = text; $("sayIn").placeholder = r.error || "没发出去"; }
 }
+$("sayIn").onpaste = e => pasteInto(e, sayImgs, "sayAtt");
+$("sayFile").onchange = e => { addFiles([...e.target.files], sayImgs, "sayAtt"); e.target.value = ""; };
+$("sayPick").onclick = () => $("sayFile").click();
+const feedBox = $("feed").parentNode;
+feedBox.addEventListener("dragover", e => { if ([...e.dataTransfer.items].some(i => i.kind === "file")) { e.preventDefault(); feedBox.classList.add("drop"); } });
+feedBox.addEventListener("dragleave", e => { if (!feedBox.contains(e.relatedTarget)) feedBox.classList.remove("drop"); });
+feedBox.addEventListener("drop", e => { e.preventDefault(); feedBox.classList.remove("drop"); addFiles([...e.dataTransfer.files], sayImgs, "sayAtt"); });
 $("sayBtn").onclick = say;
 $("sayIn").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
 

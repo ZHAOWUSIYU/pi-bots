@@ -17,9 +17,29 @@ const PORT = Number(process.env.BOT_HUB_PORT || 8815);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB_DIR = path.dirname(HERE);
 const ENTRY = "bot-bridge-role";
-const TOOLS = ["send_to_bot", "wait_reply", "ask_human", "run_gate"];
+const TOOLS = ["send_to_bot", "tell_user", "wait_reply", "ask_human", "run_gate"];
 
-type Msg = { seq: number; from: string; fromLabel: string; text: string };
+type Img = { file: string; mime: string; name?: string };
+type Msg = { seq: number; from: string; fromLabel: string; text: string; images?: Img[] };
+
+// what the page can show: say it once in each tool that talks to the person
+const FORMAT = "text is Markdown: headings, **bold**, lists, task lists (- [ ] / - [x]), tables, links, quotes, ```code``` blocks with a language (systemverilog, python, tcl, json, bash, diff …), ```mermaid``` diagrams (flowchart, sequenceDiagram, stateDiagram, classDiagram, gantt, pie, timeline), <details><summary>…</summary>…</details> to fold long parts; no LaTeX math. images: list of local image file paths (png, jpg, gif, webp, svg), e.g. a waveform screenshot; refer to them in the text if useful.";
+
+function imagesIn(msgs: Msg[]): any[] {
+	const out: any[] = [];
+	for (const m of msgs) for (const i of m.images || []) {
+		try { out.push({ type: "image", data: fs.readFileSync(i.file).toString("base64"), mimeType: i.mime }); } catch {}
+	}
+	return out.slice(0, 8);
+}
+function asText(msgs: Msg[]): string {
+	return msgs.map((m) => `【来自 ${m.fromLabel}】${m.text}${m.images?.length ? `\n（附 ${m.images.length} 张图：${m.images.map((i) => i.file).join("，")}）` : ""}`).join("\n\n");
+}
+// a message for the session: plain text, or text plus the images the person pasted
+function asContent(msgs: Msg[]): any {
+	const imgs = imagesIn(msgs);
+	return imgs.length ? [{ type: "text", text: asText(msgs) }, ...imgs] : asText(msgs);
+}
 
 function call(method: string, p: string, body?: unknown, timeoutMs = 5000, signal?: AbortSignal): Promise<any> {
 	return new Promise((resolve) => {
@@ -57,6 +77,7 @@ function toolText(name: string, args: any): string {
 	if (name === "wait_reply") return "等回复";
 	if (name === "run_gate") return `验收  ${args.module} · ${args.case}`;
 	if (name === "ask_human") return `交给你  ${short(args.title, 80)}`;
+	if (name === "tell_user") return `发给你  ${short(args.title || String(args.text || "").split("\n")[0], 60)}`;
 	if (name === "grep" || name === "find" || name === "ls") return `${name}  ${short(args.pattern || args.path || "", 80)}`;
 	return `${name}  ${short(args, 100)}`;
 }
@@ -98,7 +119,7 @@ export default function (pi: ExtensionAPI) {
 
 	function inject(msgs: Msg[]) {
 		const ctx = ctxRef; if (!ctx || !msgs.length) return;
-		const text = msgs.map((m) => `【来自 ${m.fromLabel}】${m.text}`).join("\n\n");
+		const text = asContent(msgs);
 		msgs.forEach((m) => note(m.seq));
 		try {
 			if (ctx.isIdle()) pi.sendUserMessage(text);
@@ -118,7 +139,7 @@ export default function (pi: ExtensionAPI) {
 			const fromUser = fresh.filter((m) => m.from === "user");
 			if (busy) {
 				// the person may steer a running bot; messages from bots wait until this run is over (or for wait_reply)
-				if (fromUser.length && ctxRef) { fromUser.forEach((m) => note(m.seq)); try { pi.sendUserMessage(fromUser.map((m) => `【来自 ${m.fromLabel}】${m.text}`).join("\n\n"), { deliverAs: "steer" }); } catch {} }
+				if (fromUser.length && ctxRef) { fromUser.forEach((m) => note(m.seq)); try { pi.sendUserMessage(asContent(fromUser), { deliverAs: "steer" }); } catch {} }
 				pending.push(...fresh.filter((m) => m.from !== "user"));
 			} else inject(fresh);
 		}
@@ -196,15 +217,30 @@ export default function (pi: ExtensionAPI) {
 	// ---------- tools ----------
 	pi.registerTool({
 		name: "send_to_bot", label: "发给别的 bot", defaultActive: false,
-		description: "Send a message to another bot session or to the person. to: 'boss', a DV bot name like 'dv-a', or 'user'. It arrives in that session as user input. Returns at once; use wait_reply to wait for the answer.",
-		promptSnippet: "send a message to another bot (boss, dv-a, …) or to the user",
-		parameters: Type.Object({ to: Type.String(), text: Type.String() }),
+		description: "Send a message to another bot session. to: 'boss' or a bot name like 'dv-a'. It arrives in that session as user input. Returns at once; use wait_reply to wait for the answer. To write to the person use tell_user (a message) or ask_human (a decision). images: optional list of local image file paths.",
+		promptSnippet: "send a message to another bot (boss, dv-a, …)",
+		parameters: Type.Object({ to: Type.String(), text: Type.String(), images: Type.Optional(Type.Array(Type.String())) }),
 		async execute(_id, p: any) {
 			if (!on()) return { content: [{ type: "text", text: "这个会话不是 bot（先 /bot）" }], details: {} };
-			if (p.to === "user") { const r = await call("POST", "/api/ask", { sid, kind: "消息", title: short(p.text, 60), body: p.text, options: ["知道了"] }); return { content: [{ type: "text", text: r?.ok ? "已放进用户的收件箱" : "bot-hub 没有响应" }], details: {} }; }
-			const r = await call("POST", "/api/send", { from: sid, to: p.to, text: p.text });
+			if (p.to === "user") return tellUser({ text: p.text, images: p.images });
+			const r = await call("POST", "/api/send", { from: sid, to: p.to, text: p.text, images: (p.images || []).map((f: string) => ({ path: f })) }, 15000);
 			if (r?.seq) note(r.seq);
 			return { content: [{ type: "text", text: r?.ok ? `已发给 ${p.to}` : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
+		},
+	});
+
+	async function tellUser(p: any) {
+		const r = await call("POST", "/api/tell", { sid, title: p.title, text: p.text, images: (p.images || []).map((f: string) => ({ path: f })) }, 15000);
+		return { content: [{ type: "text", text: r?.ok ? "已发给用户（显示在网页动态里）" : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
+	}
+	pi.registerTool({
+		name: "tell_user", label: "告诉用户", defaultActive: false,
+		description: "Show the person a message on the web page (a report, a result, a diagram, a screenshot). It does not wait and needs no answer; for a decision use ask_human. title: optional short title (else taken from the first heading or sentence). " + FORMAT,
+		promptSnippet: "show the person a rich message on the web page (markdown, tables, code, mermaid, images)",
+		parameters: Type.Object({ text: Type.String(), title: Type.Optional(Type.String()), images: Type.Optional(Type.Array(Type.String())) }),
+		async execute(_id, p: any) {
+			if (!on()) return { content: [{ type: "text", text: "这个会话不是 bot（先 /bot）" }], details: {} };
+			return tellUser(p);
 		},
 	});
 
@@ -215,7 +251,7 @@ export default function (pi: ExtensionAPI) {
 		const r = await call("GET", `/api/wait?sid=${encodeURIComponent(sid)}&since=${maxSeen}&timeout=${Math.round(minutes * 60_000)}`, undefined, minutes * 60_000 + 10_000, signal);
 		report({ type: "state", state: "working" });
 		if (!r) return null;
-		const got: Msg[] = (r.replies || []).filter((m: any) => !seen.has(m.seq)).map((m: any) => ({ seq: m.seq, from: m.from, fromLabel: m.fromLabel, text: m.text }));
+		const got: Msg[] = (r.replies || []).filter((m: any) => !seen.has(m.seq)).map((m: any) => ({ seq: m.seq, from: m.from, fromLabel: m.fromLabel, text: m.text, images: m.images }));
 		got.forEach((m) => note(m.seq));
 		return got;
 	}
@@ -229,21 +265,22 @@ export default function (pi: ExtensionAPI) {
 			const got = await waitFor(signal, Math.max(1, Math.min(120, p.minutes ?? 30)));
 			if (got === null) return { content: [{ type: "text", text: signal?.aborted ? "等待被中断" : "bot-hub 没有响应" }], details: {} };
 			if (!got.length) return { content: [{ type: "text", text: "等到超时，还没有人回复。可以继续等，或先做别的。" }], details: {} };
-			return { content: [{ type: "text", text: got.map((m) => `【来自 ${m.fromLabel}】${m.text}`).join("\n\n") }], details: {} };
+			return { content: [{ type: "text", text: asText(got) }, ...imagesIn(got)], details: {} };
 		},
 	});
 
 	pi.registerTool({
 		name: "ask_human", label: "问人", defaultActive: false,
-		description: "Put a decision in the person's inbox on the web page and wait for the answer. kind: e.g. 批准计划, 疑似设计 bug, 环境问题, 问题. body: markdown with everything the person needs to decide (why you ask, the evidence). options: the buttons, first is the main one.",
+		description: "Put a decision in the person's inbox on the web page and wait for the answer. kind: e.g. 批准计划, 疑似设计 bug, 环境问题, 问题. title: a short plain title (no markdown). body: everything the person needs to decide (why you ask, the evidence, what you propose); options: the buttons, first is the main one. For a message that needs no decision use tell_user. body " + FORMAT,
 		promptSnippet: "ask the person to decide something (shows in the web inbox) and wait for the answer",
-		parameters: Type.Object({ kind: Type.String(), title: Type.String(), body: Type.String(), options: Type.Optional(Type.Array(Type.String())), module: Type.Optional(Type.String()) }),
+		parameters: Type.Object({ kind: Type.String(), title: Type.String(), body: Type.String(), options: Type.Optional(Type.Array(Type.String())), images: Type.Optional(Type.Array(Type.String())), module: Type.Optional(Type.String()) }),
 		async execute(_id, p: any, signal) {
-			const r = await call("POST", "/api/ask", { sid, kind: p.kind, title: p.title, body: p.body, options: p.options, module: p.module || module });
+			const r = await call("POST", "/api/ask", { sid, kind: p.kind, title: p.title, body: p.body, options: p.options, images: (p.images || []).map((f: string) => ({ path: f })), module: p.module || module }, 15000);
+			if (r && !r.ok && r.error) return { content: [{ type: "text", text: `没放进收件箱：${r.error}` }], details: {} };
 			if (!r?.ok) return { content: [{ type: "text", text: "bot-hub 没有响应" }], details: {} };
 			const got = await waitFor(signal, 120);
 			if (!got?.length) return { content: [{ type: "text", text: `已放进收件箱（${r.id}），还没有回答。之后可以用 wait_reply 再等。` }], details: {} };
-			return { content: [{ type: "text", text: got.map((m) => `【来自 ${m.fromLabel}】${m.text}`).join("\n\n") }], details: {} };
+			return { content: [{ type: "text", text: asText(got) }, ...imagesIn(got)], details: {} };
 		},
 	});
 
