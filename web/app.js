@@ -91,13 +91,13 @@ function gateHTML(it) {
 function itemHTML(it) {
   if (it.kind === "msg" || it.kind === "say") {
     const who = it.from, cls = who === "boss" ? "boss" : who === "user" ? "me" : "";
-    const to = it.kind === "msg" && it.to ? `给 ${esc(name(it.to))}` : "";
+    const to = it.kind === "msg" && it.to ? `给 <span style="color:${it.to === "user" ? "inherit" : color(it.to)}">${esc(name(it.to))}</span>` : "";
     const via = it.via === "pi" ? "在 pi 窗口" : "";
     const meta = [to, via, hm(it.at)].filter(Boolean).join(" · ");
     const title = it.to === "user" && it.title && !it.autoTitle ? `<div class="ttl">${esc(it.title)}</div>` : "";
     const body = it.text ? `<div class="md">${renderMD(it.text)}</div>` : "";
     const big = String(it.text || "").length > 900 || /```mermaid/.test(it.text || "");
-    return `<div class="msg ${cls} ${it.to === "user" ? "to-me" : ""}"><div class="av" style="background:${color(who)}">${initial(who)}</div><div class="body"><div class="who"><b>${esc(name(who))}</b>${meta}</div><div class="bub ${big ? 'wide' : ''}">${title}${body}${renderImages(it.images)}</div></div></div>`;
+    return `<div class="msg ${cls} ${it.to === "user" ? "to-me" : ""}"><div class="av" style="background:${color(who)}">${initial(who)}</div><div class="body"><div class="who"><b style="color:${who === "user" ? "var(--ink)" : color(who)}">${esc(name(who))}</b>${meta}</div><div class="bub ${big ? 'wide' : ''}">${title}${body}${renderImages(it.images)}</div></div></div>`;
   }
   if (it.kind === "act") return `<div class="act ${it.err ? 'err' : ''}" title="${esc(it.text)}"><span class="pt" style="background:${it.err ? 'var(--bad)' : color(it.by)}"></span>${esc(it.text)}</div>`;
   if (it.kind === "gate") return `<div class="gate" id="g${it.gid}">${gateHTML(it)}</div>`;
