@@ -180,6 +180,7 @@ window.decide = async (id, i) => {
 $("bInbox").onclick = () => $("ov").classList.contains("show") ? closeInbox() : openInbox();
 $("ov").onclick = e => { if (e.target.id === "ov") closeInbox(); };
 document.addEventListener("keydown", e => {
+  if ($("tasks").open) return;
   const open = $("ov").classList.contains("show");
   if (e.key === "Escape" && $("lightbox").classList.contains("show")) { $("lightbox").classList.remove("show"); return; }
   if ($("ed").classList.contains("show")) { if (e.key === "Escape") closeEd(); return; }
@@ -227,9 +228,57 @@ feedBox.addEventListener("drop", e => { e.preventDefault(); feedBox.classList.re
 $("sayBtn").onclick = say;
 $("sayIn").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
 
+/* ---------- tasks ---------- */
+const taskLabels = { queued: "已派发", running: "执行中", blocked: "受阻", review: "待验收", done: "已验收" };
+function drawTasks() {
+  const tasks = S.tasks || [];
+  $("bTasks").textContent = "任务 · " + tasks.filter(t => t.status !== "done").length;
+  $("taskList").innerHTML = tasks.map(t => {
+    const last = t.status === "review" || t.status === "done";
+    const button = (action, label) => `<button data-action="${action}" data-id="${t.id}" data-version="${t.revision}">${label}</button>`;
+    return `<article>
+      <small>${esc(name(t.role))} · ${taskLabels[t.status]} · ${esc(new Date(t.updatedAt).toLocaleString())}</small>
+      <strong>${esc(t.goal)}</strong><div>验收标准 · ${esc(t.criteria)}</div>
+      ${t.checkpoint ? `<div>检查点 · ${esc(t.checkpoint)}</div>` : ""}
+      ${last ? `<div>交付物 · ${esc(t.artifact)}</div><div>验证记录 · ${esc(t.evidence)}</div>` : ""}
+      ${t.history.length ? `<details><summary>进度记录 (${t.history.length})</summary>${t.history.map(h => `<div>${hm(h.at)} · ${taskLabels[h.status]} · ${esc(h.checkpoint)}</div>`).join("")}</details>` : ""}
+      ${t.status === "review" ? button("accept", "确认验收") : ""}
+      ${t.status !== "done" ? button("resume", "从检查点继续") : ""}
+    </article>`;
+  }).join("") || "<p>还没有任务。创建后，Bot 会收到目标和验收标准。</p>";
+}
+$("bTasks").onclick = () => {
+  $("taskRole").innerHTML = order(S.bots).filter(b => b.defined).map(b => `<option value="${esc(b.role)}">${esc(name(b.role))}</option>`).join("");
+  $("taskError").textContent = "";
+  drawTasks();
+  $("tasks").showModal();
+};
+$("closeTasks").onclick = () => $("tasks").close();
+async function taskAction(data, button) {
+  button.disabled = true;
+  $("taskError").textContent = "";
+  try {
+    const result = await post("/api/tasks", data);
+    if (!result.ok) throw new Error(result.error);
+    if (data.action === "create") $("taskForm").reset();
+  } catch (e) { $("taskError").textContent = e.message; }
+  finally { button.disabled = false; }
+}
+$("taskForm").onsubmit = e => {
+  e.preventDefault();
+  taskAction({ action: "create", ...Object.fromEntries(new FormData(e.target)) }, $("createTask"));
+};
+$("taskList").onclick = e => {
+  const { action, id, version } = e.target.dataset;
+  if (!action) return;
+  if (action === "resume" && !confirm("请确认原执行已停止。将要求 Bot 核对已有产物再继续。")) return;
+  taskAction({ action, id, revision: Number(version) }, e.target);
+};
+
 /* ---------- live ---------- */
 async function loadAll() {
   S = await (await fetch("/api/state")).json();
+  drawTasks();
   $("feed").innerHTML = ""; S.feed.forEach(addItem); scroll(true);
   drawBots(); drawTabs(); drawLedger(); badge(); if ($("ov").classList.contains("show")) renderInbox();
 }
@@ -241,6 +290,11 @@ function connect() {
   es.addEventListener("bots", e => { S.bots = JSON.parse(e.data); drawBots(); drawTabs(); });
   es.addEventListener("host", e => { S.host = JSON.parse(e.data).alive; drawBots(); });
   es.addEventListener("progress", e => { S.progress = JSON.parse(e.data); drawLedger(); });
+  es.addEventListener("task", e => {
+    const task = JSON.parse(e.data);
+    S.tasks = [task, ...(S.tasks || []).filter(t => t.id !== task.id)];
+    drawTasks();
+  });
   es.addEventListener("todo", e => {
     const t = JSON.parse(e.data), k = S.todos.findIndex(x => x.id === t.id);
     if (k >= 0) S.todos[k] = t; else { S.todos.push(t); toast(t); }

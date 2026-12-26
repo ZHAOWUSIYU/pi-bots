@@ -109,3 +109,11 @@ node test/formats.mjs [a.png]   # a test bot posts every message format and one 
 - Needs pi with the extension API of 1.7 (`sendUserMessage` with `deliverAs`, `agent_settled`, `setActiveTools`).
 - The hub keeps its state in `data/`; bots write their files in `work/<name>/`. Both are not in git.
 - The page and the hub are for one person on one machine: no login, bound to 127.0.0.1.
+
+## Persistent tasks
+
+Open **任务** next to the inbox. Choose a defined bot, enter a goal and acceptance criteria, and select **创建并派发**. Chat messages stay separate. Update both Hub and Bridge before using tasks.
+
+The bot uses `task_progress` with `action=list` to inspect work, then reports `running`, `blocked` or `review` with the current task ID, revision and checkpoint. Review requires an artifact reference and verification evidence. Inspect those claims before clicking **确认验收**. The Hub does not independently run the checks.
+
+After interruption, first confirm the old run has stopped. **从检查点继续** sends the goal and latest checkpoint to the same role for reconciliation. It does not terminate a running process, undo changes or automatically repeat tools. Unacknowledged instructions stay in the delivery queue. Back up the entire Hub data folder including pending.json, which holds tasks and their history even when the inbox is empty.

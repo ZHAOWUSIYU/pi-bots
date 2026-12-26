@@ -10,8 +10,20 @@
 <body>
 <header>
   <h1>Pi Bots</h1><span class="live" id="live"><i></i>实时</span>
-  <div class="ctrl"><button id="bInbox" class="zero" title="快捷键 I">收件箱<span class="badge" id="badge">0</span></button></div>
+  <div class="ctrl"><button id="bTasks">任务</button><button id="bInbox" class="zero" title="快捷键 I">收件箱<span class="badge" id="badge">0</span></button></div>
 </header>
+<dialog id="tasks" aria-labelledby="taskHeading">
+  <button id="closeTasks" aria-label="关闭">✕</button>
+  <h3 id="taskHeading">任务</h3>
+  <form id="taskForm">
+    <select id="taskRole" name="role" required aria-label="负责的 Bot"></select>
+    <input name="goal" aria-label="目标" required maxlength="4000" placeholder="要完成什么？">
+    <input name="criteria" aria-label="验收标准" required maxlength="4000" placeholder="怎样确认完成？">
+    <button id="createTask">创建并派发</button>
+  </form>
+  <div id="taskError" role="alert"></div>
+  <div id="taskList"></div>
+</dialog>
 <main>
   <section><h2><span>Bots</span><button class="add" id="bAdd" title="添加一个 bot">+ 添加</button></h2><div class="scroll" id="bots"></div></section>
   <section class="feedsec">

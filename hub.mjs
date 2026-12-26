@@ -1,3 +1,4 @@
+import { changeTask, assignment } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
 // The pi sessions do the work; the hub only carries messages, keeps what the page shows, and runs the gate.
@@ -264,9 +265,11 @@ const held = new Map();          // role -> [message]
 const spool = "pending.json";
 const saved = fs.existsSync(path.join(DATA, spool)) ? readJson(path.join(DATA, spool)) : { seq: 0, entries: [] };
 let pending = saved.entries;
+let tasks = saved.tasks ?? [];
 seq = Math.max(seq, saved.seq);
-function snapshot(entries) {
-	save(spool, { seq, entries });
+function snapshot(entries, nextTasks = tasks) {
+	save(spool, { seq, entries, tasks: nextTasks });
+	tasks = nextTasks;
 	pending = entries;
 }
 function hold(role, msg) {
@@ -291,16 +294,17 @@ function releaseInbox(bot) {
 	held.get(bot.role)?.sort((a, b) => a.seq - b.seq);
 }
 
-function send(from, to, text, extra = {}, images = []) {
+function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 	to = String(to || "").toLowerCase();
 	const candidate = findRole(to);
 	const target = candidate && now() - candidate.lastSeen < 30_000 ? candidate : null;
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
 	const defined = !target && readDef(DEFS, to);
 	const item = addFeed({ kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
-	const msg = { id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
+	const msg = { taskId: extra.taskId, id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
-	if (defined || (target && (!target.waiting || target.ackV1))) snapshot([...pending, { role: to, msg }]);
+	if (defined || (target && (!target.waiting || target.ackV1))) snapshot([...pending, { role: to, msg }], nextTasks);
+	else if (target && extra.taskId) snapshot(pending, nextTasks);
 	if (!target && defined) {
 		hold(to, msg);
 		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
@@ -405,7 +409,30 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
-		if (u.pathname === "/api/state") return json(res, 200, { bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/state") return json(res, 200, { tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/tasks" && req.method === "POST") {
+			const input = await body(req);
+			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
+			if (input.sid !== undefined && (!bot || !bot.lastSeen)) return json(res, 400, { error: "请重新连接 Bot" });
+			const actor = bot ? bot.role : null;
+			if (input.action === "list") return json(res, 200, { ok: true,
+				tasks: tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done")) });
+			const dispatch = ["create", "resume"].includes(input.action);
+			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
+			let task;
+			try {
+				task = changeTask(tasks, input, actor, roles);
+				if (dispatch && !roles.includes(task.role)) throw new Error("请先恢复该 Bot");
+			} catch (e) { return json(res, 400, { error: e.message }); }
+			const next = [task, ...tasks.filter(t => t.id !== task.id)];
+			if (dispatch) {
+				if (pending.some(e => e.msg.taskId === task.id)) return json(res, 409, { error: "原指令尚未确认，请等待 Bot 接收" });
+				const result = send("user", task.role, assignment(task), { taskId: task.id }, [], next);
+				if (!result.ok) return json(res, 400, result);
+			} else snapshot(pending, next);
+			push("task", task);
+			return json(res, 200, { ok: true, task });
+		}
 		// ---- the team ----
 		if (u.pathname === "/api/def/session") return json(res, 200, { ok: true, def: defFor(String(u.searchParams.get("name") || "")) });
 		if (u.pathname === "/api/def" && req.method === "GET") {

@@ -21,7 +21,7 @@ const HUB_DIR = path.dirname(HERE);
 const WORK = path.resolve(process.env.BOT_HUB_WORK || path.join(HUB_DIR, "work"));   // bot <name> works (and its session lives) in WORK/<name>
 const RECEIPT = "bot-bridge-receipt-v1";
 const ENTRY = "bot-bridge-role";
-const COMM = ["send_to_bot", "tell_user", "wait_reply", "ask_human"];
+const COMM = ["task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const TEAM = ["create_bot", "update_bot", "remove_bot", "list_bots"];
 const OWN = [...COMM, ...TEAM, "run_gate"];
 
@@ -407,6 +407,18 @@ export default function (pi: ExtensionAPI) {
 
 	// ---------- tools ----------
 	const notBot = { content: [{ type: "text" as const, text: "这个会话不是 bot" }], details: {} };
+	pi.registerTool({
+		name: "task_progress", label: "任务进度", defaultActive: false,
+		description: "Use action=list to read assigned tasks (optionally by id). For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. On conflict stop and list again.",
+		parameters: Type.Object({ action: Type.String(), id: Type.Optional(Type.String()), revision: Type.Optional(Type.Number()),
+			checkpoint: Type.Optional(Type.String()), artifact: Type.Optional(Type.String()), evidence: Type.Optional(Type.String()) }),
+		async execute(_id, p: any) {
+			if (!on()) return notBot;
+			const result = await call("POST", "/api/tasks", { ...p, sid, action: p.action });
+			return { content: [{ type: "text" as const, text: JSON.stringify(result || { error: "Hub 无响应，先查询当前任务状态" }) }], details: {} };
+		},
+	});
+
 	pi.registerTool({
 		name: "send_to_bot", label: "发给别的 bot", defaultActive: false,
 		description: "Send a message to another bot session. to: a bot name like 'boss' or 'dv-a' (list_bots shows them). It arrives in that session as user input; a bot whose session is closed gets it when it opens. Returns at once; use wait_reply to wait for the answer. To write to the person use tell_user (a message) or ask_human (a decision). images: optional list of local image file paths.",

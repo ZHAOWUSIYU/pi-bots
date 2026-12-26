@@ -16,9 +16,9 @@ header h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.2px}
 .live{font-size:12px;color:var(--mute);display:flex;align-items:center;gap:6px}
 .live i{width:7px;height:7px;border-radius:50%;background:#3cc47c;display:inline-block}
 .live.off i{background:var(--bad)}
-.ctrl{margin-left:auto}
-#bInbox{position:relative;border:1px solid var(--line);background:#fff;color:var(--txt);border-radius:999px;padding:5px 16px;cursor:pointer;font-size:13px;transition:.15s}
-#bInbox:hover{background:#f7f8fa}
+.ctrl{margin-left:auto;display:flex;gap:8px}
+#bTasks,#bInbox{position:relative;border:1px solid var(--line);background:#fff;color:var(--txt);border-radius:999px;padding:5px 16px;cursor:pointer;font-size:13px;transition:.15s}
+#bTasks:hover,#bInbox:hover{background:#f7f8fa}
 #bInbox:not(.zero){border-color:#f0d3a8;background:#fff8ee;color:#a0640f}
 #bInbox .badge{margin-left:6px;background:var(--wait);color:#fff;border-radius:999px;padding:0 7px;font-size:11.5px;line-height:18px;display:inline-block}
 #bInbox.zero .badge{display:none}
@@ -314,3 +314,20 @@ section>h2 .add:hover{background:#f6f7f9;color:var(--txt)}
 .ft{flex-wrap:nowrap}
 .ft button{flex:none}
 .ft textarea{min-width:0}
+
+#tasks{width:min(660px,94vw);max-height:85vh;border:0;border-radius:var(--r);padding:24px;color:var(--txt)}
+#tasks::backdrop{background:#15223f55}
+#tasks h3{margin:0 0 14px}
+#tasks :is(input,select,button){font:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 10px;min-width:0;background:white;color:inherit}
+#tasks button{cursor:pointer}
+#tasks button:hover{background:var(--bg)}
+#tasks #closeTasks{float:right;border:none}
+#taskForm{display:grid;grid-template-columns:1fr 2fr;gap:8px}
+#taskForm input:last-of-type{grid-column:1/-1}
+#tasks :is(#createTask,[data-action=accept]){background:var(--boss);color:white}
+#taskError{color:var(--bad)}
+#taskList article{margin-top:16px;padding:14px;background:var(--bg);border-radius:10px;overflow-wrap:anywhere}
+#taskList strong{display:block;font-size:16px;margin:4px 0}
+#taskList small,#taskList details{color:var(--sub)}
+#taskList button{margin:10px 8px 0 0}
+#taskList summary{cursor:pointer}
