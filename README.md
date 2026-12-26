@@ -133,3 +133,7 @@ The basename of `bots/<name>.md` is the identity within a Hub. Keep that name st
 Use the read-only bot_state tool to inspect the current session, actual Pi model and tools, configured identity, pending message and decision counts, online teammates and open work. A null budget means no budget data is available. Tool visibility is not a guarantee of external permissions. The Hub keeps 20 distinct recent session references per role in members.json and returns up to five other sessions and five open tasks. For full text use task_progress with action=list and the task ID. A requiresHandover flag means the original session owns the checkpoint. Confirm the old run has stopped before resuming through the task page.
 
 The Hub records session references, not copies of Pi transcripts. This feature does not open old sessions or change memory-rag settings.
+
+### Receipt and recovery
+
+For an ACK-enabled Bridge, received means the receiving session has acknowledged the assignment but has not yet reported execution progress. The task keeps its revision until the next progress update. If the receiving session disappears, check its work before resuming. See [runtime audit and browser-to-Pi workflow test](docs/runtime-audit.md).

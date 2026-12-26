@@ -225,6 +225,20 @@ function pushProgress() { push("progress", progressView()); }
 // ---------- delivery ----------
 // v1 clients retain their messages until ack. A quiet poll retries outstanding deliveries.
 const offered = new WeakSet();
+// Record the receiving session in the same snapshot that removes the delivery.
+function commitDelivery(sid, messages) {
+	const ids = new Set(messages.map(m => m.id));
+	const jobs = new Set(messages.map(m => m.taskId).filter(Boolean));
+	const updates = [];
+	const next = jobs.size ? tasks.map(t => {
+		if (t.status !== "queued" || !jobs.has(t.id)) return t;
+		const received = { ...t, status: "received", ownerSid: sid, updatedAt: now() };
+		updates.push(received);
+		return received;
+	}) : tasks;
+	snapshot(pending.filter(e => !ids.has(e.msg.id)), next);
+	for (const task of updates) push("task", task);
+}
 function takeInbox(sid) {
 	const messages = inbox.get(sid) || [];
 	if (bots.get(sid)?.ackV1) {
@@ -233,8 +247,8 @@ function takeInbox(sid) {
 		inbox.set(sid, retained);
 		return messages;
 	}
-	const ids = new Set(messages.filter(m => !m.ctl).map(m => m.seq));
-	if (ids.size) snapshot(pending.filter(entry => !ids.has(entry.msg.seq)));
+	const work = messages.filter(m => !m.ctl);
+	if (work.length) commitDelivery(sid, work);
 	inbox.delete(sid);
 	return messages;
 }
@@ -242,7 +256,7 @@ function acknowledge(sid, ids) {
 	const q = inbox.get(sid) || [];
 	const accepted = new Set(q.filter(m => offered.has(m) && ids.has(m.id)).map(m => m.id));
 	if (accepted.size) {
-		snapshot(pending.filter(e => !accepted.has(e.msg.id)));
+		commitDelivery(sid, q.filter(m => accepted.has(m.id)));
 		inbox.set(sid, q.filter(m => !accepted.has(m.id)));
 	}
 	return accepted.size;
@@ -326,7 +340,10 @@ function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
 	const waiter = target && waiters.find(w => w.sid === target.sid && item.seq > w.since && !w.res.destroyed);
 	if (defined || (target && (!waiter || target.ackV1))) snapshot([...pending, { role: to, msg }], nextTasks);
-	else if (target && extra.taskId) snapshot(pending, nextTasks);
+	else if (target && extra.taskId) {
+		Object.assign(nextTasks[0], { ownerSid: target.sid, status: "received" });
+		snapshot(pending, nextTasks);
+	}
 	if (!target && defined) {
 		hold(to, msg);
 		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
@@ -458,11 +475,19 @@ const server = http.createServer(async (req, res) => {
 				task = changeTask(tasks, input, actor, roles);
 				if (dispatch && !roles.includes(task.role)) throw new Error("请先恢复该 Bot");
 			} catch (e) { return json(res, 400, { error: e.message }); }
+			// A progress report can race the HTTP ACK. Only its actual recipient
+			// may consume the assignment, atomically with that first checkpoint.
+			const delivery = bot && pending.find(e => e.msg.taskId === task.id);
+			if (delivery && (!inbox.get(bot.sid)?.includes(delivery.msg) || !offered.has(delivery.msg)))
+				return json(res, 409, { error: "指令未交给当前会话，请重新核对任务" });
 			const next = [task, ...tasks.filter(t => t.id !== task.id)];
 			if (dispatch) {
 				if (pending.some(e => e.msg.taskId === task.id)) return json(res, 409, { error: "原指令尚未确认，请等待 Bot 接收" });
 				const result = send("user", task.role, assignment(task), { taskId: task.id }, [], next);
 				if (!result.ok) return json(res, 400, result);
+			} else if (delivery) {
+				snapshot(pending.filter(e => e !== delivery), next);
+				inbox.set(bot.sid, inbox.get(bot.sid).filter(m => m !== delivery.msg));
 			} else snapshot(pending, next);
 			push("task", task);
 			return json(res, 200, { ok: true, task });

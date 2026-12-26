@@ -145,7 +145,17 @@ try {
 	assert.equal((await stateOf("other")).openTaskCount, 0);
 	const [job] = (await api("poll?sid=worker")).messages;
 	assert.equal(job.taskId, idTask);
+	await connect("peer");
+	const early = { ...initial, action: "running", checkpoint: "尚未收到", sid: "peer" };
+	await rejected(early, 409);
 	await ack("worker", job.id);
+	await rejected(early);
+	await restart();
+	const received = await connect("worker");
+	assert.deepEqual(received.recovery, [{ id: idTask, revision: 1, status: "received" }]);
+	assert.deepEqual(await poll("worker"), []);
+	assert.equal((await stateOf("worker")).tasks[0].requiresHandover, false);
+	await connect("other", "dv-a");
 	const start = { ...initial, action: "running", checkpoint: "已构建", sid: "worker" };
 	await rejected({ ...start, sid: "other" });
 	assert.equal((await task(start)).revision, 2);
@@ -196,6 +206,16 @@ try {
 	assert.deepEqual((await connect("owner")).recovery, []);
 	await rejected({ sid: "owner", action: "recall", query: "构建" });
 	assert.equal("memories" in await api("tasks", { sid: "owner", action: "list", id: done.id }), false);
+	// First progress can beat the asynchronous ACK. It must consume only its own delivery.
+	const fast = await task({ action: "create", role: "boss", goal: "抢先汇报", criteria: "不重复派发" });
+	const [instruction] = (await api("poll?sid=owner&wait=100")).messages;
+	await task({ action: "running", id: fast.id, revision: 1, sid: "owner", checkpoint: "已开始" });
+	assert.equal(await ack("owner", instruction.id), 0);
+	await restart();
+	await connect("owner");
+	assert.deepEqual(await poll("owner"), []);
+	assert.equal((await stateOf("owner")).tasks[0].status, "running");
+	console.log("ok: receipt ownership and progress before ACK");
 	console.log("ok: durable task dispatch, ownership, stale updates, explicit resume and review");
 	console.log("ok: crash recovery, ordering, role isolation, reconnect and no replay after polling");
 } finally {

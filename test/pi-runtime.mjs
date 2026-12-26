@@ -16,6 +16,7 @@ assert.ok(source, "Set MEMORY_RAG_SYSTEM to the memory-rag system directory");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bots-smoke-"));
 const system = path.join(root, "system");
 const requests = [];
+let workflow;
 const server = http.createServer(async (req, res) => {
 	let raw = "";
 	for await (const part of req) raw += part;
@@ -26,8 +27,10 @@ const server = http.createServer(async (req, res) => {
 	}
 	requests.push(body);
 	res.setHeader("Content-Type", "text/event-stream");
-	const tool = requests.length === 1;
-	const delta = tool ? { tool_calls: [{ index: 0, id: "call_check", type: "function", function: { name: "bot_state", arguments: "{}" } }] } : { content: "AUDIT_COMPLETE" };
+	const step = workflow?.(body);
+	if (step?.pause) return; // keep Pi in flight until the crash test stops it
+	const tool = step ? !!step.name : requests.length === 1;
+	const delta = tool ? { tool_calls: [{ index: 0, id: "call_" + requests.length, type: "function", function: { name: step?.name || "bot_state", arguments: JSON.stringify(step?.args || {}) } }] } : { content: "AUDIT_COMPLETE" };
 	for (const [part, reason] of [[{ role: "assistant" }, null], [delta, null], [{}, tool ? "tool_calls" : "stop"]]) {
 		res.write("data: " + JSON.stringify({ id: "audit", model: "local", object: "chat.completion.chunk",
 			choices: [{ index: 0, delta: part, finish_reason: reason }] }) + "\n\n");
@@ -117,6 +120,28 @@ try {
 	assert.match(resumed, /second input after restart/);
 	assert.equal(resumed.split("inspect the assigned goal").length - 1, 1);
 	console.log("ok: Pi RPC, memory-rag recall, goal, bot_state, ACK, session restart and deduplication");
+	if (process.argv.includes("--workflow")) {
+		await until(async () => (await api("state")).feed.some(f => f.text === "AUDIT_COMPLETE"), "second turn");
+		await stop(pi);
+		await stop(hub);
+		pi = undefined;
+		const { exercise } = await import("./workflow.mjs");
+		await exercise({
+			root, api, until, setScript: fn => { workflow = fn; },
+			async restart() {
+				await stop(pi);
+				await stop(hub);
+				pi = undefined;
+				await bootHub();
+				return url;
+			},
+			async worker() {
+				bootPi();
+				pi.stdin.write(JSON.stringify({ type: "prompt", message: "/bot as dv-a" }) + "\n");
+				await until(async () => (await api("state")).bots.some(b => b.role === "dv-a" && b.alive), "worker");
+			}
+		});
+	}
 } finally {
 	await stop(pi);
 	await stop(hub);

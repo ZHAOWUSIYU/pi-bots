@@ -229,13 +229,13 @@ $("sayBtn").onclick = say;
 $("sayIn").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
 
 /* ---------- tasks ---------- */
-const taskLabels = { queued: "已派发", running: "执行中", blocked: "受阻", review: "待验收", done: "已验收" };
+const taskLabels = { queued: "已派发", received: "已接收，等待进度", running: "执行中", blocked: "受阻", review: "待验收", done: "已验收" };
 function drawTasks() {
   const tasks = S.tasks || [];
   $("bTasks").textContent = "任务 · " + tasks.filter(t => t.status !== "done").length;
   $("taskList").innerHTML = tasks.map(t => {
     const owner = S.bots.find(b => b.role === t.role && b.activeSids?.includes(t.ownerSid));
-    const uncertain = t.status === "running" && !owner;
+    const uncertain = ["received", "running"].includes(t.status) && !owner;
     const last = t.status === "review" || t.status === "done";
     const button = (action, label) => `<button data-action="${action}" data-id="${t.id}" data-version="${t.revision}">${label}</button>`;
     return `<article>
