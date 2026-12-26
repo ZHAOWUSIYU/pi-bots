@@ -117,3 +117,9 @@ Open **任务** next to the inbox. Choose a defined bot, enter a goal and accept
 The bot uses `task_progress` with `action=list` to inspect work, then reports `running`, `blocked` or `review` with the current task ID, revision and checkpoint. Review requires an artifact reference and verification evidence. Inspect those claims before clicking **确认验收**. The Hub does not independently run the checks.
 
 After interruption, first confirm the old run has stopped. **从检查点继续** sends the goal and latest checkpoint to the same role for reconciliation. It does not terminate a running process, undo changes or automatically repeat tools. Unacknowledged instructions stay in the delivery queue. Back up the entire Hub data folder including pending.json, which holds tasks and their history even when the inbox is empty.
+
+### Reconnection and lessons
+
+A running task whose reporting session is missing is marked **需核对**. The same role in another session cannot update the checkpoint until a person resumes the task. On reconnection, the next Pi turn receives up to five unfinished task references. This does not start a new turn or re-run tools.
+
+Use **验收并记录经验** to attach an optional lesson (500 characters maximum). Plain acceptance saves no lesson. The same role can query approved lessons with `task_progress` using `action=recall` and `query`, or get related lessons automatically with `action=list` and an active task ID. **删除经验** removes the saved lesson from future retrieval while preserving the task. It cannot retract earlier copies in Pi sessions or backups.

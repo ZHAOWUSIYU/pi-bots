@@ -234,15 +234,19 @@ function drawTasks() {
   const tasks = S.tasks || [];
   $("bTasks").textContent = "任务 · " + tasks.filter(t => t.status !== "done").length;
   $("taskList").innerHTML = tasks.map(t => {
+    const owner = S.bots.find(b => b.role === t.role && b.activeSids?.includes(t.ownerSid));
+    const uncertain = t.status === "running" && !owner;
     const last = t.status === "review" || t.status === "done";
     const button = (action, label) => `<button data-action="${action}" data-id="${t.id}" data-version="${t.revision}">${label}</button>`;
     return `<article>
-      <small>${esc(name(t.role))} · ${taskLabels[t.status]} · ${esc(new Date(t.updatedAt).toLocaleString())}</small>
+      <small>${esc(name(t.role))} · ${uncertain ? "需核对" : taskLabels[t.status]} · ${esc(new Date(t.updatedAt).toLocaleString())}</small>
+      ${uncertain ? "<div>未检测到原执行会话。请检查产物和外部操作结果，再决定是否继续。</div>" : ""}
       <strong>${esc(t.goal)}</strong><div>验收标准 · ${esc(t.criteria)}</div>
       ${t.checkpoint ? `<div>检查点 · ${esc(t.checkpoint)}</div>` : ""}
       ${last ? `<div>交付物 · ${esc(t.artifact)}</div><div>验证记录 · ${esc(t.evidence)}</div>` : ""}
       ${t.history.length ? `<details><summary>进度记录 (${t.history.length})</summary>${t.history.map(h => `<div>${hm(h.at)} · ${taskLabels[h.status]} · ${esc(h.checkpoint)}</div>`).join("")}</details>` : ""}
-      ${t.status === "review" ? button("accept", "确认验收") : ""}
+      ${t.lesson ? `<div>已保存经验 · ${esc(t.lesson)}</div>${button("forget", "删除经验")}` : ""}
+      ${t.status === "review" ? button("accept", "确认验收") + button("learn", "验收并记录经验") : ""}
       ${t.status !== "done" ? button("resume", "从检查点继续") : ""}
     </article>`;
   }).join("") || "<p>还没有任务。创建后，Bot 会收到目标和验收标准。</p>";
@@ -272,6 +276,12 @@ $("taskList").onclick = e => {
   const { action, id, version } = e.target.dataset;
   if (!action) return;
   if (action === "resume" && !confirm("请确认原执行已停止。将要求 Bot 核对已有产物再继续。")) return;
+  if (action === "forget" && !confirm("从后续检索中删除这条经验？任务和验收记录会保留。")) return;
+  if (action === "learn") {
+    const lesson = prompt("写下可复用的经验（最多 500 字）。仅供同一 Bot 角色检索，请勿包含密钥。")?.trim();
+    if (!lesson) return;
+    return taskAction({ action: "accept", lesson, id, revision: Number(version) }, e.target);
+  }
   taskAction({ action, id, revision: Number(version) }, e.target);
 };
 
@@ -287,7 +297,9 @@ function connect() {
   es.addEventListener("hello", () => { $("live").className = "live"; $("live").innerHTML = "<i></i>实时"; loadAll(); });
   es.addEventListener("feed", e => { const it = JSON.parse(e.data); S.feed.push(it); addItem(it); });
   es.addEventListener("feedUpdate", e => { const it = JSON.parse(e.data); const k = S.feed.findIndex(f => f.gid === it.gid); if (k >= 0) S.feed[k] = it; updateItem(it); });
-  es.addEventListener("bots", e => { S.bots = JSON.parse(e.data); drawBots(); drawTabs(); });
+  es.addEventListener("bots", e => { const before = S.bots.flatMap(b => b.activeSids || []).join();
+    S.bots = JSON.parse(e.data); drawBots(); drawTabs();
+    if ($("tasks").open && before !== S.bots.flatMap(b => b.activeSids || []).join()) drawTasks(); });
   es.addEventListener("host", e => { S.host = JSON.parse(e.data).alive; drawBots(); });
   es.addEventListener("progress", e => { S.progress = JSON.parse(e.data); drawLedger(); });
   es.addEventListener("task", e => {

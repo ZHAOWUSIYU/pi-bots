@@ -1,4 +1,4 @@
-import { changeTask, assignment } from "./lib/tasks.mjs";
+import { changeTask, assignment, recall, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
 // The pi sessions do the work; the hub only carries messages, keeps what the page shows, and runs the gate.
@@ -100,8 +100,14 @@ function botView(b) { return { activeTools: b.tools || null, sid: b.sid, role: b
 // every defined bot, with the session it runs in if it does (the page lists these, not only the live ones)
 function teamView() {
 	const live = new Map(); for (const b of bots.values()) if (!live.has(b.role) || b.lastSeen > live.get(b.role).lastSeen) live.set(b.role, b);
+	const activeByRole = new Map();
+	for (const b of bots.values()) {
+		if (now() - b.lastSeen >= 30_000) continue;
+		if (!activeByRole.has(b.role)) activeByRole.set(b.role, []);
+		activeByRole.get(b.role).push(b.sid);
+	}
 	const defs = listDefs(DEFS);
-	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), role: d.name, label: d.label || defaultLabel(d.name), color: d.color || "", note: d.note || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
+	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), role: d.name, activeSids: activeByRole.get(d.name) || [], label: d.label || defaultLabel(d.name), color: d.color || "", note: d.note || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
 	for (const [role, b] of live) if (!defs.some(d => d.name === role)) out.push({ ...botView(b), label: defaultLabel(role), defined: false });
 	return out;
 }
@@ -413,10 +419,16 @@ const server = http.createServer(async (req, res) => {
 		if (u.pathname === "/api/tasks" && req.method === "POST") {
 			const input = await body(req);
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
-			if (input.sid !== undefined && (!bot || !bot.lastSeen)) return json(res, 400, { error: "请重新连接 Bot" });
+			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30_000)) return json(res, 400, { error: "请重新连接 Bot" });
 			const actor = bot ? bot.role : null;
-			if (input.action === "list") return json(res, 200, { ok: true,
-				tasks: tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done")) });
+			if (input.action === "recall" && bot)
+				return json(res, 200, { ok: true, memories: recall(tasks, actor, input.query) });
+			if (input.action === "list") {
+				const matches = tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done"));
+				const t = input.id && matches[0];
+				const memories = bot && t && t.status !== "done" ? recall(tasks, actor, t.goal + " " + t.criteria, t.id) : [];
+				return json(res, 200, { ok: true, tasks: matches, memories });
+			}
 			const dispatch = ["create", "resume"].includes(input.action);
 			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
 			let task;
@@ -510,7 +522,7 @@ const server = http.createServer(async (req, res) => {
 			pushBots(); pushProgress();
 			const lastNote = [...feed].reverse().find(f => f.kind === "note" && f.tags?.[0] === fresh.role && /上线|下线/.test(f.text));
 			if ((!old.role || old.role !== fresh.role) && !(lastNote && /上线/.test(lastNote.text))) addFeed({ kind: "note", text: `${roleLabel(fresh)} 上线`, tags: [fresh.role] });
-			return json(res, 200, { ok: true, modules: Object.keys(CFG.modules), def: defFor(fresh.role) });
+			return json(res, 200, { ok: true, recovery: recoveryFor(tasks, fresh.role), modules: Object.keys(CFG.modules), def: defFor(fresh.role) });
 		}
 		if (u.pathname === "/api/bye" && req.method === "POST") {
 			const b = await body(req); const x = bots.get(b.sid);
