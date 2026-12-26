@@ -26,13 +26,13 @@ export async function testBridge(base, previous, spool) {
 	else process.env.BOT_HUB_PORT = old;
 
 	let rejected = false;
-	const handlers = {}, inputs = [], entries = [];
+	const tools = {}, handlers = {}, inputs = [], entries = [];
 	const appendEntry = (customType, data) => entries.push({ type: "custom", customType, data });
 	appendEntry("bot-bridge-role", { role: "boss" });
 	appendEntry("bot-bridge-receipt-v1", { role: "boss", ids: [previous] });
 	bridge({
 		on(name, handler) { handlers[name] = handler; },
-		registerCommand() {}, registerTool() {}, appendEntry,
+		registerCommand() {}, registerTool(tool) { tools[tool.name] = tool; }, appendEntry,
 		getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
 		sendUserMessage(content) {
 			if (!rejected) throw new Error("simulated rejection");
@@ -61,6 +61,8 @@ export async function testBridge(base, previous, spool) {
 		assert.doesNotMatch(inputs[0], /already accepted/);
 		assert.equal(entries.at(-1).data.ids.length, 2);
 		assert.notEqual(entries.at(-1).data.ids[0], previous);
+		const missing = await tools.task_progress.execute("review", { action: "review" });
+		assert.match(missing.content[0].text, /proposedLesson/);
 		console.log("ok: bridge re-acks saved receipt and retries rejected work");
 	} finally {
 		handlers.session_shutdown();

@@ -245,8 +245,9 @@ function drawTasks() {
       ${t.checkpoint ? `<div>检查点 · ${esc(t.checkpoint)}</div>` : ""}
       ${last ? `<div>交付物 · ${esc(t.artifact)}</div><div>验证记录 · ${esc(t.evidence)}</div>` : ""}
       ${t.history.length ? `<details><summary>进度记录 (${t.history.length})</summary>${t.history.map(h => `<div>${hm(h.at)} · ${taskLabels[h.status]} · ${esc(h.checkpoint)}</div>`).join("")}</details>` : ""}
+      ${t.status === "review" && t.proposedLesson ? `<div class="proposal"><b>Bot 复盘建议 · 尚未保存</b><div>${esc(t.proposedLesson)}</div></div>` : ""}
       ${t.lesson ? `<div>已保存经验 · ${esc(t.lesson)}</div>${button("forget", "删除经验")}` : ""}
-      ${t.status === "review" ? button("accept", "确认验收") + button("learn", "验收并记录经验") : ""}
+      ${t.status === "review" ? button("accept", t.proposedLesson ? "仅验收，跳过建议" : "确认验收") + button("learn", t.proposedLesson ? "审核建议并验收" : "验收并记录经验") : ""}
       ${t.status !== "done" ? button("resume", "从检查点继续") : ""}
     </article>`;
   }).join("") || "<p>还没有任务。创建后，Bot 会收到目标和验收标准。</p>";
@@ -278,7 +279,9 @@ $("taskList").onclick = e => {
   if (action === "resume" && !confirm("请确认原执行已停止。将要求 Bot 核对已有产物再继续。")) return;
   if (action === "forget" && !confirm("从后续检索中删除这条经验？任务和验收记录会保留。")) return;
   if (action === "learn") {
-    const lesson = prompt("写下可复用的经验（最多 500 字）。仅供同一 Bot 角色检索，请勿包含密钥。")?.trim();
+    const task = S.tasks.find(t => t.id === id && t.revision === Number(version));
+    if (!task) return;
+    const lesson = prompt("确认后将验收任务并保存经验。可修改内容，最多 500 字，请勿包含密钥。", task.proposedLesson || "")?.trim();
     if (!lesson) return;
     return taskAction({ action: "accept", lesson, id, revision: Number(version) }, e.target);
   }

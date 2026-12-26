@@ -133,7 +133,14 @@ try {
 	await ack("new", resume.id);
 	const review = { id: idTask, sid: "new", revision: 3, action: "review", checkpoint: "已测试" };
 	await rejected(review);
-	await task({ ...review, artifact: "build.zip", evidence: "11 passed" });
+	const submission = { ...review, artifact: "build.zip", evidence: "11 passed" };
+	await rejected({ ...submission, proposedLesson: "x".repeat(501) });
+	const proposedLesson = "构建前先核对版本";
+	await task({ ...submission, proposedLesson });
+	await restart();
+	await connect("new");
+	assert.equal((await api("state")).tasks[0].proposedLesson, proposedLesson);
+	assert.deepEqual((await api("tasks", { sid: "new", action: "recall", query: "构建" })).memories, []);
 	const accept = { id: idTask, revision: 4, action: "accept" };
 	await rejected({ ...accept, sid: "new" });
 	await rejected({ ...accept, lesson: "x".repeat(501) });
@@ -142,6 +149,9 @@ try {
 	await restart();
 	const [done] = (await api("state")).tasks;
 	assert.equal(done.status, "done");
+	assert.equal(done.proposedLesson, undefined);
+	assert.equal(done.lesson, lesson);
+	assert.ok(!JSON.stringify(done.history).includes(proposedLesson));
 	assert.equal(done.history.length, 4);
 	assert.equal(done.artifact, "build.zip");
 	await rejected({ id: idTask, revision: 5, action: "resume" });

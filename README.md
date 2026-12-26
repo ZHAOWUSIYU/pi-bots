@@ -123,3 +123,9 @@ After interruption, first confirm the old run has stopped. **从检查点继续*
 A running task whose reporting session is missing is marked **需核对**. The same role in another session cannot update the checkpoint until a person resumes the task. On reconnection, the next Pi turn receives up to five unfinished task references. This does not start a new turn or re-run tools.
 
 Use **验收并记录经验** to attach an optional lesson (500 characters maximum). Plain acceptance saves no lesson. The same role can query approved lessons with `task_progress` using `action=recall` and `query`, or get related lessons automatically with `action=list` and an active task ID. **删除经验** removes the saved lesson from future retrieval while preserving the task. It cannot retract earlier copies in Pi sessions or backups.
+
+### Review a bot's reflection
+
+When calling `task_progress` with `action=review`, the bot proposes one evidence-based lesson in `proposedLesson` (up to 500 characters). Use an empty string if there is no reusable insight. The current bot writes the draft during its turn. No additional model or background service runs.
+
+The draft survives Hub restarts. Choose **审核建议并验收** to edit and approve it or **仅验收，跳过建议** to discard it. Cancelling the edit leaves the review open. Returning a task for more work clears the draft. Only the explicitly approved text becomes searchable. Older clients that omit the field can still submit reviews directly to the Hub.
