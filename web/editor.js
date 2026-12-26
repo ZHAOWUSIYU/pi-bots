@@ -1,7 +1,7 @@
 // The window to add a bot or change one: basics on the left, the prompt / tools / skills as tabs on the right.
 /* global $, esc, post, S, setFilter, initial */
 let CAT = null, ED = null;
-const COMM = ["bot_state", "task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
+const COMM = ["bot_state", "task_progress", "project_room", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const BASIC = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const TEAMT = ["run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"];
 const SWATCH = ["#3a9e8f", "#4a7bea", "#d98b3a", "#c25a8a", "#6b8f3a", "#3a8ab0", "#7c5cd6", "#8a6d3b"];
@@ -42,7 +42,7 @@ window.edFilter = el => { ED.q = el.value; const box = $("edList"); if (box) box
 
 function avatarText() { const n = ED.label || ED.name || "?"; return /^[\u4e00-\u9fff]/.test(n) ? n[0] : (n.replace(/^[a-z]+-/i, "") || n).toUpperCase().slice(0, 2); }
 // the built-in bot tools: always on for a bot, listed (locked) so you see them; the host may not report them
-const COMM_DESC = { bot_state: "查询身份、当前会话和任务", task_progress: "查询和汇报任务进度", send_to_bot: "给别的 bot 发消息", tell_user: "在网页上告诉你一件事（不用你决定）", wait_reply: "等别人回复", ask_human: "把要你决定的事放进收件箱，等你回答" };
+const COMM_DESC = { project_room: "项目讨论与定向通知", bot_state: "查询身份、当前会话和任务", task_progress: "查询和汇报任务进度", send_to_bot: "给别的 bot 发消息", tell_user: "在网页上告诉你一件事（不用你决定）", wait_reply: "等别人回复", ask_human: "把要你决定的事放进收件箱，等你回答" };
 function commItems() { return COMM.map(n => (CAT.tools || []).find(t => t.name === n) || { name: n, description: COMM_DESC[n] }); }
 function toolItems() { return (CAT.tools || []).filter(t => !COMM.includes(t.name)); }
 function toolGroup(t) { const m = t.name.match(/^mcp__([^_]+(?:_[^_]+)*?)__/); return COMM.includes(t.name) ? "内置（总是开着）" : BASIC.includes(t.name) || t.name === "powershell" ? "基本" : TEAMT.includes(t.name) ? "团队" : m ? "MCP · " + m[1] : "其他"; }

@@ -331,3 +331,49 @@ section>h2 .add:hover{background:#f6f7f9;color:var(--txt)}
 #taskList small,#taskList details{color:var(--sub)}
 #taskList button{margin:10px 8px 0 0}
 #taskList summary{cursor:pointer}
+
+[hidden]{display:none!important}
+#views{display:flex;justify-content:center;gap:6px;padding:8px;background:white;border-bottom:1px solid var(--line)}
+#views button,#desk button{cursor:pointer;color:var(--sub);border:0;background:transparent;border-radius:8px;padding:7px 14px}
+#views .chosen,#views button:hover,#desk button:hover{background:#efedfa;color:#5a41b0}
+#desk{overflow:auto;padding:24px;flex:1}
+#desk>div{max-width:1140px;margin:auto}
+#desk h3{font-size:17px;margin:0 0 8px;display:flex;align-items:center;justify-content:space-between}
+#desk h3 button{font-size:12px;font-weight:500;padding:5px;color:#6349bc}
+.hero{background:radial-gradient(circle at 76% -85%,#8278ca,transparent 57%),#242140;color:white;padding:26px 32px;display:flex;align-items:center;justify-content:space-between;border-radius:18px;margin-bottom:18px;gap:12px;flex-wrap:wrap}
+#desk .hero h3{font-size:28px;margin:4px 0}
+.hero small{letter-spacing:3px;color:#d2cafa}
+#summary{color:#dedbf6}
+#desk .hero button{background:white;color:#393062;padding:10px 18px;font-weight:600}
+.columns{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(280px,1fr);gap:18px;align-items:start}
+.panel{background:white;border:1px solid #e7e7ee;border-radius:15px;margin-bottom:16px;padding:20px;min-width:0;overflow-wrap:anywhere}
+.quiet,#desk small:not(.hero small){color:#72788a;font-size:13px}
+#desk .lineItem{width:100%;text-align:left;display:flex;align-items:center;justify-content:space-between;padding:12px 8px;gap:12px;color:var(--txt);border-top:1px solid var(--line2)}
+.lineItem span{min-width:0}
+.lineItem small{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.lineItem b{flex:none;font-weight:500;font-size:12px;background:#edf5f4;color:#207267;border-radius:6px;padding:2px 7px}
+#attention b{background:#fff2e1;color:#995218}
+#desk form{display:grid;gap:12px}
+#desk :is(input:not([type=checkbox]),textarea,select){border:1px solid #dfe0e9;border-radius:9px;padding:10px;width:100%;min-width:0;background:#fbfbfd;font:inherit;color:inherit}
+#desk textarea{min-height:92px;resize:vertical}
+#desk form button,#desk [data-new]:not(.hero button){background:#6550bd;color:#fff}
+#desk #replying{background:#f2eefb;color:#5236a0}
+#members label{display:inline-block;margin-right:12px}
+.discussion{padding:12px 0;border-top:1px solid var(--line)}
+.discussion p,#brief,#taskList article div{white-space:pre-wrap}
+.discussion.nested{margin-left:20px;padding-left:14px;border-left:2px solid #ded7ff}
+#roomTasks{margin:16px 0}
+#taskForm input{grid-column:1/-1}
+@media(max-width:850px){
+ .columns{grid-template-columns:1fr;gap:0}
+ #desk{padding:12px}.hero,.panel{padding:16px}
+ header{padding:0 10px;gap:7px}.ctrl{gap:3px}
+ #bTasks,#bInbox,#views button{font-size:13px;padding:6px 9px}
+ main{display:flex;flex-direction:column;overflow:auto;padding:8px}
+ main>section{flex:none;max-height:38vh}main>.feedsec{order:-1;height:68dvh;max-height:none}
+ .say{flex-wrap:wrap}.say input#sayIn{min-width:110px}
+ .modal,.ebody{grid-template-columns:minmax(0,1fr);grid-template-rows:24% minmax(0,1fr)}
+ .ml,.mr,.emain,.eside{min-height:0;min-width:0;overflow:auto}
+ .keys{display:none}.ft{flex-wrap:wrap}
+ #tasks{padding:14px}#taskForm{grid-template-columns:1fr 1fr}
+}

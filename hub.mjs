@@ -1,5 +1,5 @@
 import { botState, registerSession } from "./lib/state.mjs";
-import { changeTask, assignment, recoveryFor } from "./lib/tasks.mjs";
+import { changeTask, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
 // The pi sessions do the work; the hub only carries messages, keeps what the page shows, and runs the gate.
@@ -18,6 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { scope, instruction, update } from "./lib/workspace.mjs";
 import { NAME_RE, readDef, writeDef, listDefs, scanSkills } from "./lib/def.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -97,7 +98,7 @@ function addFeed(item) {
 	feed.push(item); if (feed.length > 4000) feed = feed.slice(-3000);
 	persist(); push("feed", item); return item;
 }
-function botView(b) { return { activeTools: b.tools || null, sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
+function botView(b) { return { runtimeModel: b.runtimeModel, activeTools: b.tools || null, sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
 // every defined bot, with the session it runs in if it does (the page lists these, not only the live ones)
 function teamView() {
 	const live = new Map(); for (const b of bots.values()) if (!live.has(b.role) || b.lastSeen > live.get(b.role).lastSeen) live.set(b.role, b);
@@ -292,11 +293,39 @@ const spool = "pending.json";
 const saved = fs.existsSync(path.join(DATA, spool)) ? readJson(path.join(DATA, spool)) : { seq: 0, entries: [] };
 let pending = saved.entries;
 let tasks = saved.tasks ?? [];
+let team = saved.team ?? { projects: [], schedules: [] };
 seq = Math.max(seq, saved.seq);
 function snapshot(entries, nextTasks = tasks) {
-	save(spool, { seq, entries, tasks: nextTasks });
+	save(spool, { seq, entries, tasks: nextTasks, team });
 	tasks = nextTasks;
 	pending = entries;
+}
+function availableRoles() {
+	return teamView().filter(b => b.defined && !b.removed).map(b => b.role);
+}
+function tickSchedules() {
+	for (const s of team.schedules) {
+		if (s.paused || s.runs >= s.limit || s.nextAt > now()) continue;
+		if (s.after && !tasks.some(t => t.id === s.after && t.status === "done")) continue;
+		if (tasks.some(t => t.scheduleId === s.id && t.status !== "done")) continue;
+		const previous = team;
+		const priorTasks = tasks;
+		try {
+			const task = changeTask([], { ...s, action: "create" }, null, availableRoles());
+			Object.assign(task, { scheduleId: s.id, projectId: s.projectId });
+			const next = { ...s, runs: s.runs + 1, nextAt: now() + s.minutes * 60000 };
+			team = { ...team, schedules: team.schedules.map(x => x === s ? next : x) };
+			const result = send("user", task.role, instruction(team, task), { taskId: task.id }, [], [task, ...tasks]);
+			if (!result.ok) throw Error(result.error);
+			push("task", task);
+			push("team", team);
+		} catch (err) {
+			if (priorTasks === tasks) team = previous;
+			s.paused = true;
+			console.error("schedule", s.id, err.message);
+			try { snapshot(pending); push("team", team); } catch (e) { console.error(e.message); }
+		}
+	}
 }
 function hold(role, msg) {
 	offered.delete(msg);
@@ -452,7 +481,7 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
-		if (u.pathname === "/api/state") return json(res, 200, { tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/state") return json(res, 200, { team, tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
 		if (u.pathname === "/api/bot/state" && req.method === "POST") {
 			const { sid } = await body(req);
 			const bot = bots.get(sid);
@@ -461,18 +490,60 @@ const server = http.createServer(async (req, res) => {
 			if (!def) return json(res, 200, { ok: false, error: "Bot 定义不存在" });
 			return json(res, 200, { ok: true, ...botState(bot, def, members[bot.role], teamView(), tasks, pending, todos) });
 		}
+		if (u.pathname === "/api/interrupt" && req.method === "POST") {
+			const { sid } = await body(req);
+			const bot = bots.get(sid);
+			if (!bot || now() - bot.lastSeen >= 30000 || bot.state === "idle")
+				return json(res, 409, { error: "会话已离线或空闲" });
+			deliverCtl(sid, { op: "abort" });
+			addFeed({ kind: "note", text: "已请求中断 " + roleLabel(bot) + " 当前执行，请核对已产生的结果。", tags: [bot.role] });
+			return json(res, 200, { ok: true });
+		}
+		if (u.pathname === "/api/team" && req.method === "POST") {
+			const input = await body(req);
+			const bot = bots.get(input.sid);
+			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30000)) return json(res, 400, { error: "请重连 Bot" });
+			let result;
+			try { result = update(team, input, bot?.role, availableRoles(), tasks); }
+			catch (e) { return json(res, 400, { error: e.message }); }
+			const { team: next, notice, ...data } = result;
+			if (next) {
+				const old = team;
+				team = next;
+				try { snapshot(pending); } catch (e) { team = old; throw e; }
+				push("team", team);
+				if (notice) send(bot?.sid || "user", data.message.target, notice);
+			}
+			return json(res, 200, { ok: true, ...data });
+		}
 		if (u.pathname === "/api/tasks" && req.method === "POST") {
 			const input = await body(req);
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
 			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30_000)) return json(res, 400, { error: "请重新连接 Bot" });
 			const actor = bot ? bot.role : null;
 			if (input.action === "list") return json(res, 200, { ok: true,
-				tasks: tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done")) });
-			const dispatch = ["create", "resume"].includes(input.action);
+				tasks: tasks.filter(t => (!bot || t.role === actor || (actor === "boss" && t.parentId)) && (input.id ? t.id === input.id : t.status !== "done")) });
+			const dispatch = ["create", "resume", "delegate"].includes(input.action);
 			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
 			let task;
 			try {
-				task = changeTask(tasks, input, actor, roles);
+				if (input.action === "delegate") {
+					const parent = tasks.find(t => t.id === input.id);
+					if (actor !== "boss" || parent?.role !== actor || parent.ownerSid !== bot.sid ||
+						parent.status !== "running" || parent.revision !== input.revision || input.role === actor)
+						throw Error("主管仅可拆分自己正在执行的最新任务");
+					const children = tasks.filter(t => t.parentId === parent.id);
+					if (children.length >= 8 || children.some(t => t.role === input.role && t.goal === input.goal?.trim()))
+						throw Error("重复委派或已达到 8 个子任务上限");
+					task = changeTask(tasks, { ...input, action: "create" }, null, roles);
+					Object.assign(task, { parentId: parent.id, projectId: parent.projectId });
+				} else task = changeTask(tasks, input, actor, roles);
+				if (input.action === "create") task.projectId = input.projectId || undefined;
+				if (dispatch) scope(team, task.projectId, task.role);
+				if (["review", "accept"].includes(input.action) && tasks.some(t => t.parentId === task.id && !["review","done"].includes(t.status)))
+					throw Error("仍有子任务未交付");
+				if (input.action === "resume" && tasks.some(t => t.id === task.parentId && t.status === "done"))
+					throw Error("主管任务已验收");
 				if (dispatch && !roles.includes(task.role)) throw new Error("请先恢复该 Bot");
 			} catch (e) { return json(res, 400, { error: e.message }); }
 			// A progress report can race the HTTP ACK. Only its actual recipient
@@ -483,12 +554,14 @@ const server = http.createServer(async (req, res) => {
 			const next = [task, ...tasks.filter(t => t.id !== task.id)];
 			if (dispatch) {
 				if (pending.some(e => e.msg.taskId === task.id)) return json(res, 409, { error: "原指令尚未确认，请等待 Bot 接收" });
-				const result = send("user", task.role, assignment(task), { taskId: task.id }, [], next);
+				const result = send(bot?.sid || "user", task.role, instruction(team, task), { taskId: task.id }, [], next);
 				if (!result.ok) return json(res, 400, result);
 			} else if (delivery) {
 				snapshot(pending.filter(e => e !== delivery), next);
 				inbox.set(bot.sid, inbox.get(bot.sid).filter(m => m !== delivery.msg));
 			} else snapshot(pending, next);
+			if (task.parentId && ["blocked","review"].includes(task.status))
+				send(bot.sid, "boss", "子任务 " + task.id + " " + task.status + "：" + task.checkpoint + "。用 task_progress list 查询详情并检查上级任务 " + task.parentId + "，汇总后提交。");
 			push("task", task);
 			return json(res, 200, { ok: true, task });
 		}
@@ -600,7 +673,7 @@ const server = http.createServer(async (req, res) => {
 			if (ev.type === "state") { b.state = ev.state; b.detail = ev.detail || ""; if (ev.task !== undefined) b.task = ev.task; pushBots(); }
 			else if (ev.type === "tool") addFeed({ kind: "act", by: b.role, text: ev.text, err: !!ev.err, tags: [b.role] });
 			else if (ev.type === "text") addFeed({ kind: "say", from: b.role, fromLabel: roleLabel(b), text: ev.text, tags: [b.role] });
-			else if (ev.type === "tools") { b.tools = ev.tools || []; pushBots(); }
+			else if (ev.type === "tools") { b.runtimeModel = ev.model; b.tools = ev.tools || []; pushBots(); }
 			else if (ev.type === "user") addFeed({ kind: "msg", from: "user", fromLabel: "你", via: "pi", to: b.role, toLabel: roleLabel(b), text: ev.text });
 			return json(res, 200, { ok: true });
 		}
@@ -697,11 +770,12 @@ const server = http.createServer(async (req, res) => {
 server.on("error", e => { console.error(String(e)); process.exit(1); });
 // sessions made bots before definitions existed (/bot boss, /bot dv-a) find theirs at once
 seedDefs();
-server.listen(PORT, "127.0.0.1", () => console.log(`bot-hub http://127.0.0.1:${server.address().port}/`));
+export const ready = new Promise(resolve => server.listen(PORT, "127.0.0.1", () => { console.log(`bot-hub http://127.0.0.1:${server.address().port}/`); resolve(server.address().port); }));
 setInterval(() => {
 	let changed = false;
 	for (const b of bots.values()) { const alive = now() - b.lastSeen < 30_000; if (b._alive !== alive) { b._alive = alive; changed = true; } }
 	if (changed) pushBots();
-	if (now() - lastActivity > IDLE_EXIT_MS && !sse.size) process.exit(0);
+	tickSchedules();
+	if (now() - lastActivity > IDLE_EXIT_MS && !sse.size && !team.schedules.some(s => !s.paused && s.runs < s.limit)) process.exit(0);
 	for (const r of sse) r.write(": ping\n\n");
 }, 10_000).unref();

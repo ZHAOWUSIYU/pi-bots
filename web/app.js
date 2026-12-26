@@ -231,6 +231,7 @@ $("sayIn").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) say(); };
 /* ---------- tasks ---------- */
 const taskLabels = { queued: "已派发", received: "已接收，等待进度", running: "执行中", blocked: "受阻", review: "待验收", done: "已验收" };
 function drawTasks() {
+  window.drawDesk?.();
   const tasks = S.tasks || [];
   $("bTasks").textContent = "任务 · " + tasks.filter(t => t.status !== "done").length;
   $("taskList").innerHTML = tasks.map(t => {
@@ -238,7 +239,8 @@ function drawTasks() {
     const uncertain = ["received", "running"].includes(t.status) && !owner;
     const last = t.status === "review" || t.status === "done";
     const button = (action, label) => `<button data-action="${action}" data-id="${t.id}" data-version="${t.revision}">${label}</button>`;
-    return `<article>
+    return `<article id="job-${t.id}">
+      <small>${esc(S.team?.projects.find(p => p.id === t.projectId)?.name)} ${t.parentId ? "子任务 · " + esc(tasks.find(a => a.id === t.parentId)?.goal) : ""}</small>
       <small>${esc(name(t.role))} · ${uncertain ? "需核对" : taskLabels[t.status]} · ${esc(new Date(t.updatedAt).toLocaleString())}</small>
       ${uncertain ? "<div>未检测到原执行会话。请检查产物和外部操作结果，再决定是否继续。</div>" : ""}
       <strong>${esc(t.goal)}</strong><div>验收标准 · ${esc(t.criteria)}</div>
@@ -251,7 +253,7 @@ function drawTasks() {
   }).join("") || "<p>还没有任务。创建后，Bot 会收到目标和验收标准。</p>";
 }
 $("bTasks").onclick = () => {
-  $("taskRole").innerHTML = order(S.bots).filter(b => b.defined).map(b => `<option value="${esc(b.role)}">${esc(name(b.role))}</option>`).join("");
+  prepareTask();
   $("taskError").textContent = "";
   drawTasks();
   $("tasks").showModal();
@@ -287,11 +289,12 @@ async function loadAll() {
 }
 function connect() {
   const es = new EventSource("/api/stream");
+  es.addEventListener("team", e => { S.team = JSON.parse(e.data); window.drawDesk?.(); });
   es.addEventListener("hello", () => { $("live").className = "live"; $("live").innerHTML = "<i></i>实时"; loadAll(); });
   es.addEventListener("feed", e => { const it = JSON.parse(e.data); S.feed.push(it); addItem(it); });
   es.addEventListener("feedUpdate", e => { const it = JSON.parse(e.data); const k = S.feed.findIndex(f => f.gid === it.gid); if (k >= 0) S.feed[k] = it; updateItem(it); });
   es.addEventListener("bots", e => { const before = S.bots.flatMap(b => b.activeSids || []).join();
-    S.bots = JSON.parse(e.data); drawBots(); drawTabs();
+    S.bots = JSON.parse(e.data); window.drawDesk?.(); drawBots(); drawTabs();
     if ($("tasks").open && before !== S.bots.flatMap(b => b.activeSids || []).join()) drawTasks(); });
   es.addEventListener("host", e => { S.host = JSON.parse(e.data).alive; drawBots(); });
   es.addEventListener("progress", e => { S.progress = JSON.parse(e.data); drawLedger(); });
@@ -303,7 +306,7 @@ function connect() {
   es.addEventListener("todo", e => {
     const t = JSON.parse(e.data), k = S.todos.findIndex(x => x.id === t.id);
     if (k >= 0) S.todos[k] = t; else { S.todos.push(t); toast(t); }
-    badge(); if ($("ov").classList.contains("show")) { if (t.done && selId === t.id) { const n = pending()[0]; if (n) selId = n.id; } renderInbox(); }
+    window.drawDesk?.(); badge(); if ($("ov").classList.contains("show")) { if (t.done && selId === t.id) { const n = pending()[0]; if (n) selId = n.id; } renderInbox(); }
   });
   es.addEventListener("reload", loadAll);
   es.onerror = () => { $("live").className = "live off"; $("live").innerHTML = "<i></i>断开，重连中"; };

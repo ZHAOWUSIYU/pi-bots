@@ -21,7 +21,7 @@ const HUB_DIR = path.dirname(HERE);
 const WORK = path.resolve(process.env.BOT_HUB_WORK || path.join(HUB_DIR, "work"));   // bot <name> works (and its session lives) in WORK/<name>
 const RECEIPT = "bot-bridge-receipt-v1";
 const ENTRY = "bot-bridge-role";
-const COMM = ["bot_state", "task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
+const COMM = ["bot_state", "task_progress", "project_room", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const TEAM = ["create_bot", "update_bot", "remove_bot", "list_bots"];
 const OWN = [...COMM, ...TEAM, "run_gate"];
 
@@ -172,11 +172,17 @@ export default function (pi: ExtensionAPI) {
 
 	async function pollLoop(epoch: number) {
 		while (on() && generation === epoch) {
+			// Keep assignments in the durable queue until Pi has a model.
+			if (!ctxRef?.model) {
+				await new Promise(resolve => setTimeout(resolve, 3000));
+				continue;
+			}
 			const r = await call("GET", `/api/poll?sid=${encodeURIComponent(sid)}&wait=20000`, undefined, 26000);
 			if (!on() || epoch !== generation) break;
 			if (!r) { await ensureHub(); if (epoch === generation && ctxRef) await hello(ctxRef); await new Promise((x) => setTimeout(x, 1000)); continue; }
 			if (r.rehello && ctxRef) { await hello(ctxRef); continue; }
 			const all: Msg[] = r.messages || [];
+			if (busy && all.some(m => m.ctl?.op === "abort")) ctxRef?.abort();
 			if (all.some((m) => m.ctl?.op === "def")) defDirty = true;
 			ack(all.flatMap(m => m.id && consumed(m) ? [m.id] : []));
 			const queued = new Set(pending.map(m => m.id ?? m.seq));
@@ -204,8 +210,9 @@ export default function (pi: ExtensionAPI) {
 		if (!on()) return;
 		const active = new Set(pi.getActiveTools());
 		const list = pi.getAllTools().filter((t) => active.has(t.name)).map((t) => ({ name: t.name, description: short(t.description, 240), source: (t as any).sourceInfo?.source || "" }));
-		const s = JSON.stringify(list); if (s === lastTools) return; lastTools = s;
-		report({ type: "tools", tools: list });
+		const model = ctxRef?.model ? ctxRef.model.provider + "/" + ctxRef.model.id : null;
+		const s = JSON.stringify([model,list]); if (s === lastTools) return; lastTools = s;
+		report({ type: "tools", tools: list, model });
 	}
 	async function applyModel(ctx: ExtensionContext) {
 		const want = def?.model?.trim(); if (!want) return;
@@ -365,6 +372,11 @@ export default function (pi: ExtensionAPI) {
 		ctxRef = ctx;
 		let r: any;
 		for (const en of ctx.sessionManager.getEntries() as any[]) if (en.type === "custom" && en.customType === ENTRY) r = en.data;
+		const assigned = process.env.PI_BOTS_ASSIGNED_ROLE;
+		if (assigned && /^[a-z][a-z0-9-]{0,23}$/.test(assigned) && assigned !== r?.role) {
+			r = { role: assigned, module: "" };
+			pi.appendEntry(ENTRY, r);
+		}
 		if (r?.role) { role = r.role; await start(ctx); }
 		else pi.setActiveTools(pi.getActiveTools().filter((t) => !OWN.includes(t)));
 		// /reload of the host tab: carry on hosting
@@ -408,6 +420,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_execution_end", (e: any) => { if (e.isError) report({ type: "tool", text: `${e.toolName} 出错：${short(textOf(e.result?.content), 200)}`, err: true }); report({ type: "state", state: "working" }); });
 	pi.on("message_end", (e: any) => {
 		if (!on() || e.message?.role !== "assistant") return;
+		if (e.message.stopReason === "error") report({ type: "tool", err: true, text: "模型请求失败，请检查 Pi 登录和模型配置，核对任务后再恢复。" });
 		const t = textOf(e.message.content).trim();
 		if (t) report({ type: "text", text: short(t, 6000) });
 	});
@@ -436,9 +449,20 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 	pi.registerTool({
+		name: "project_room", label: "项目讨论", defaultActive: false,
+		description: "list your projects and discussions, optionally by project id. To reply use action=post with project id, replyTo message id and text. Optional target wakes one other member. Do not ping unnecessarily.",
+		parameters: Type.Object({ action: Type.String(), id: Type.Optional(Type.String()), replyTo: Type.Optional(Type.String()), target: Type.Optional(Type.String()), text: Type.Optional(Type.String()) }),
+		async execute(_id, p: any) {
+			if (!on()) return notBot;
+			const result = await call("POST", "/api/team", { ...p, sid });
+			return { content: [{ type: "text" as const, text: JSON.stringify(result || { error: "Hub 无响应" }) }], details: {} };
+		},
+	});
+	pi.registerTool({
 		name: "task_progress", label: "任务进度", defaultActive: false,
-		description: "Use action=list to read assigned tasks (optionally by id). For long-term memory use memory_search when available. For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. On conflict stop and list again.",
+		description: "Boss: delegate a subtask with action=delegate, parent id in id, revision, role, goal, criteria. Use action=list to read assigned tasks (optionally by id). For long-term memory use memory_search when available. For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. On conflict stop and list again.",
 		parameters: Type.Object({ action: Type.String(), id: Type.Optional(Type.String()), revision: Type.Optional(Type.Number()),
+			role: Type.Optional(Type.String()), goal: Type.Optional(Type.String()), criteria: Type.Optional(Type.String()),
 			checkpoint: Type.Optional(Type.String()), artifact: Type.Optional(Type.String()), evidence: Type.Optional(Type.String()) }),
 		async execute(_id, p: any) {
 			if (!on()) return notBot;

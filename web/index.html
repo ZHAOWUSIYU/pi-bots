@@ -2,6 +2,7 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pi Bots</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/web/vendor/hl-github.min.css">
@@ -16,6 +17,7 @@
   <button id="closeTasks" aria-label="关闭">✕</button>
   <h3 id="taskHeading">任务</h3>
   <form id="taskForm">
+    <select id="taskProject" name="projectId" aria-label="所属项目"></select>
     <select id="taskRole" name="role" required aria-label="负责的 Bot"></select>
     <input name="goal" aria-label="目标" required maxlength="4000" placeholder="要完成什么？">
     <input name="criteria" aria-label="验收标准" required maxlength="4000" placeholder="怎样确认完成？">
@@ -24,7 +26,58 @@
   <div id="taskError" role="alert"></div>
   <div id="taskList"></div>
 </dialog>
-<main>
+<nav id="views"><button data-page="home">工作台</button><button data-page="chat">团队动态</button><button data-page="projects">项目</button><button data-page="auto">自动任务</button></nav>
+<div id="desk">
+ <div id="home">
+  <div class="hero"><div><small>PI BOTS　/　TEAM</small><h3>我的团队</h3><span id="summary"></span></div><button data-new>＋ 派发任务</button></div>
+  <div class="columns"><div>
+   <div class="panel"><h3>需要你决定</h3><div id="attention"></div></div>
+   <div class="panel"><h3>进行中的任务</h3><div id="working"></div></div>
+   <div class="panel"><h3>最近交付</h3><div id="outcomes"></div></div>
+  </div><div>
+   <div class="panel"><h3>成员 <button data-page="chat">管理团队 →</button></h3><div id="roster"></div></div>
+   <div class="panel"><h3>项目 <button data-page="projects">进入项目 →</button></h3><div id="projectLinks"></div></div>
+  </div></div>
+ </div>
+ <div id="projects" hidden>
+  <div class="columns">
+   <div class="panel">
+    <select id="room" aria-label="当前项目"></select>
+    <div id="roomBody" hidden>
+     <p id="brief"></p><button data-new>＋ 项目任务</button>
+     <div id="roomTasks"></div><h3>讨论</h3><div id="messages"></div>
+     <form id="discuss"><button type="button" id="replying" hidden></button>
+      <textarea name="text" placeholder="分享进展，或指定一位成员参与讨论" required maxlength="4000"></textarea>
+      <select name="target" id="target" aria-label="通知成员"></select><button>发布</button>
+     </form>
+    </div>
+   </div>
+   <div class="panel"><h3>新建项目</h3><form id="makeRoom">
+    <input required name="name" maxlength="80" placeholder="项目名称">
+    <textarea name="brief" required maxlength="4000" placeholder="目标、范围、工作目录与约束"></textarea>
+    <div id="members"></div><button>创建项目</button>
+   </form></div>
+  </div>
+ </div>
+ <div id="auto" hidden>
+  <div class="columns"><div class="panel"><h3>自动任务</h3><div id="rules"></div></div>
+   <div class="panel"><h3>添加规则</h3>
+    <form id="schedule">
+     <select name="projectId" id="autoProject" aria-label="项目"></select><select name="role" id="autoRole" aria-label="执行成员" required></select>
+     <textarea name="goal" required maxlength="4000" placeholder="要执行的任务"></textarea>
+     <input name="criteria" required maxlength="4000" placeholder="验收标准">
+     <select name="after" id="after" aria-label="触发条件"></select>
+     <label>最早执行时间（本地）<input type="datetime-local" name="start" required></label>
+     <div id="frequency"><label>间隔分钟（0 为单次）<input name="minutes" type="number" min="0" max="525600" value="0" required></label>
+     <label>最多执行次数<input name="limit" type="number" min="1" max="100" value="1" required></label></div>
+     <small>Hub 运行期间生效。上一轮验收后才会派发下一轮。暂停或移除规则不会中断已派发任务。</small>
+     <button>保存并启用</button>
+    </form>
+   </div>
+  </div>
+ </div>
+</div>
+<main hidden>
   <section><h2><span>Bots</span><button class="add" id="bAdd" title="添加一个 bot">+ 添加</button></h2><div class="scroll" id="bots"></div></section>
   <section class="feedsec">
     <h2><span>动态</span><span class="tabs" id="tabs"></span></h2>
@@ -50,5 +103,6 @@
 <script src="/web/render.js"></script>
 <script src="/web/app.js"></script>
 <script src="/web/editor.js"></script>
+<script src="/web/desk.js"></script>
 </body>
 </html>

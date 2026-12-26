@@ -1,4 +1,6 @@
 # Pi Bots (bot-hub + bot-bridge)
+新团队入口：在本目录运行 `node start.mjs`，打开 http://127.0.0.1:8815/ 。参阅[启动说明](启动说明.md)。
+
 
 Ordinary [pi](https://pi.dev) sessions work together as bots: one supervisor and any number of members.
 Each bot keeps its identity across pi sessions. A web page shows what they do and lets you talk to them; your pi windows, the
