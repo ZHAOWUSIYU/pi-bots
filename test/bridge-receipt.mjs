@@ -25,7 +25,7 @@ export async function testBridge(base, previous, spool) {
 	if (old === undefined) delete process.env.BOT_HUB_PORT;
 	else process.env.BOT_HUB_PORT = old;
 
-	let rejected = false;
+	let rejected = false, active = [];
 	const tools = {}, handlers = {}, inputs = [], entries = [];
 	const appendEntry = (customType, data) => entries.push({ type: "custom", customType, data });
 	appendEntry("bot-bridge-role", { role: "boss" });
@@ -33,7 +33,7 @@ export async function testBridge(base, previous, spool) {
 	bridge({
 		on(name, handler) { handlers[name] = handler; },
 		registerCommand() {}, registerTool(tool) { tools[tool.name] = tool; }, appendEntry,
-		getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
+		getActiveTools: () => active, getAllTools: () => [{ name: "memory_search" }], setActiveTools(names) { active = names; },
 		sendUserMessage(content) {
 			if (!rejected) throw new Error("simulated rejection");
 			inputs.push(JSON.stringify(content));
@@ -61,8 +61,13 @@ export async function testBridge(base, previous, spool) {
 		assert.doesNotMatch(inputs[0], /already accepted/);
 		assert.equal(entries.at(-1).data.ids.length, 2);
 		assert.notEqual(entries.at(-1).data.ids[0], previous);
-		const missing = await tools.task_progress.execute("review", { action: "review" });
-		assert.match(missing.content[0].text, /proposedLesson/);
+		assert.ok(active.includes("memory_search"));
+		const sections = { memory: "native RAG context" };
+		await handlers.before_agent_start({ systemPromptOptions: { sections, skills: [] } }, {});
+		assert.equal(sections.memory, "native RAG context");
+		assert.ok(active.includes("memory_search"));
+		assert.equal(tools.memory_search, undefined);
+		assert.equal(tools.task_progress.description.includes("action=recall"), false);
 		console.log("ok: bridge re-acks saved receipt and retries rejected work");
 	} finally {
 		handlers.session_shutdown();

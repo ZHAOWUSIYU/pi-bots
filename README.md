@@ -118,14 +118,10 @@ The bot uses `task_progress` with `action=list` to inspect work, then reports `r
 
 After interruption, first confirm the old run has stopped. **从检查点继续** sends the goal and latest checkpoint to the same role for reconciliation. It does not terminate a running process, undo changes or automatically repeat tools. Unacknowledged instructions stay in the delivery queue. Back up the entire Hub data folder including pending.json, which holds tasks and their history even when the inbox is empty.
 
-### Reconnection and lessons
+### Reconnection and memory-rag
 
 A running task whose reporting session is missing is marked **需核对**. The same role in another session cannot update the checkpoint until a person resumes the task. On reconnection, the next Pi turn receives up to five unfinished task references. This does not start a new turn or re-run tools.
 
-Use **验收并记录经验** to attach an optional lesson (500 characters maximum). Plain acceptance saves no lesson. The same role can query approved lessons with `task_progress` using `action=recall` and `query`, or get related lessons automatically with `action=list` and an active task ID. **删除经验** removes the saved lesson from future retrieval while preserving the task. It cannot retract earlier copies in Pi sessions or backups.
+Long-term memory belongs to [memory-rag](https://github.com/ZHAOWUSIYU/memory-rag). Its Pi extension (system/index.ts) handles retrieval, injection and session processing. The Hub keeps operational task state only. It does not install a second memory provider, trigger indexing on acceptance, or provide a keyword fallback.
 
-### Review a bot's reflection
-
-When calling `task_progress` with `action=review`, the bot proposes one evidence-based lesson in `proposedLesson` (up to 500 characters). Use an empty string if there is no reusable insight. The current bot writes the draft during its turn. No additional model or background service runs.
-
-The draft survives Hub restarts. Choose **审核建议并验收** to edit and approve it or **仅验收，跳过建议** to discard it. Cancelling the edit leaves the review open. Returning a task for more work clears the draft. Only the explicitly approved text becomes searchable. Older clients that omit the field can still submit reviews directly to the Hub.
+When Pi loads the extension, newly seeded boss and dv-a definitions allow its memory_search tool. Existing definitions are left intact. For an existing bot with an explicit tool list, check whether memory_search is enabled in the editor. Tool selection alone does not control the extension’s automatic context injection or establish separate memory stores for different roles.

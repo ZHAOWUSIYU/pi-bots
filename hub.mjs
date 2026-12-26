@@ -1,4 +1,4 @@
-import { changeTask, assignment, recall, recoveryFor } from "./lib/tasks.mjs";
+import { changeTask, assignment, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
 // The pi sessions do the work; the hub only carries messages, keeps what the page shows, and runs the gate.
@@ -131,8 +131,8 @@ function seedDefs() {
 	// first run: the supervisor, and DV-A from the old /bot dv-a, so nothing that worked is lost
 	if (listDefs(DEFS).length) return;
 	const seed = (name, file, extra) => { let prompt = ""; try { prompt = fs.readFileSync(path.join(DEFAULTS, file), "utf8"); } catch {} writeDef(DEFS, { name, ...extra, prompt }); };
-	seed("boss", "boss.md", { label: "监管", note: "派活 · 验收", tools: ["read", "bash", "grep", "find", "ls", "run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"] });
-	seed("dv-a", "worker.md", { label: "DV-A", note: "写 case", tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], skills: ["code-rules", "check-code"] });
+	seed("boss", "boss.md", { label: "监管", note: "派活 · 验收", tools: ["read", "memory_search", "bash", "grep", "find", "ls", "run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"] });
+	seed("dv-a", "worker.md", { label: "DV-A", note: "写 case", tools: ["read", "memory_search", "bash", "edit", "write", "grep", "find", "ls"], skills: ["code-rules", "check-code"] });
 }
 function defError(d, isNew) {
 	if (!NAME_RE.test(d.name || "")) return "名字只能用小写字母、数字和 -，字母开头，最多 24 个字符（例如 dv-b）";
@@ -421,14 +421,8 @@ const server = http.createServer(async (req, res) => {
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
 			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30_000)) return json(res, 400, { error: "请重新连接 Bot" });
 			const actor = bot ? bot.role : null;
-			if (input.action === "recall" && bot)
-				return json(res, 200, { ok: true, memories: recall(tasks, actor, input.query) });
-			if (input.action === "list") {
-				const matches = tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done"));
-				const t = input.id && matches[0];
-				const memories = bot && t && t.status !== "done" ? recall(tasks, actor, t.goal + " " + t.criteria, t.id) : [];
-				return json(res, 200, { ok: true, tasks: matches, memories });
-			}
+			if (input.action === "list") return json(res, 200, { ok: true,
+				tasks: tasks.filter(t => (!bot || t.role === actor) && (input.id ? t.id === input.id : t.status !== "done")) });
 			const dispatch = ["create", "resume"].includes(input.action);
 			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
 			let task;
