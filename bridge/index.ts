@@ -21,14 +21,14 @@ const HUB_DIR = path.dirname(HERE);
 const WORK = path.resolve(process.env.BOT_HUB_WORK || path.join(HUB_DIR, "work"));   // bot <name> works (and its session lives) in WORK/<name>
 const RECEIPT = "bot-bridge-receipt-v1";
 const ENTRY = "bot-bridge-role";
-const COMM = ["task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
+const COMM = ["bot_state", "task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const TEAM = ["create_bot", "update_bot", "remove_bot", "list_bots"];
 const OWN = [...COMM, ...TEAM, "run_gate"];
 
 type Img = { file: string; mime: string; name?: string };
 type Msg = { id?: string; seq: number; from: string; fromLabel: string; text: string; images?: Img[]; ctl?: { op: string } };
 type SkillFile = { name: string; description: string; location: string };
-type Def = { name: string; label?: string; model?: string; tools?: string[]; skills?: string[]; prompt: string; note?: string; skillFiles?: SkillFile[] };
+type Def = { name: string; goal?: string; label?: string; model?: string; tools?: string[]; skills?: string[]; prompt: string; note?: string; skillFiles?: SkillFile[] };
 
 // what the page can show: say it once in each tool that talks to the person
 const FORMAT = "text is Markdown: headings, **bold**, lists, task lists (- [ ] / - [x]), tables, links, quotes, ```code``` blocks with a language (systemverilog, python, tcl, json, bash, diff …), ```mermaid``` diagrams (flowchart, sequenceDiagram, stateDiagram, classDiagram, gantt, pie, timeline), <details><summary>…</summary>…</details> to fold long parts; no LaTeX math. images: list of local image file paths (png, jpg, gif, webp, svg), e.g. a waveform screenshot; refer to them in the text if useful.";
@@ -376,6 +376,12 @@ export default function (pi: ExtensionAPI) {
 		if (!on()) { delete event.systemPromptOptions.sections["bot-role"]; return; }
 		await refreshDef(ctx); applyTools();
 		event.systemPromptOptions.sections["bot-role"] = def?.prompt || `You are bot ${label()} (${role}).`;
+		event.systemPromptOptions.sections["bot-role"] += "\n" + [
+			"Bot ID: " + role + " (" + label() + ")",
+			def?.note && "Responsibilities: " + def.note,
+			def?.goal && "Long-term goal: " + def.goal,
+			"Use bot_state to check current work before resuming. A standing goal alone does not authorize actions."
+		].filter(Boolean).join("\n");
 		if (recovery.length) {
 			event.systemPromptOptions.sections["bot-role"] += "\nReconnected with unfinished tasks: " + JSON.stringify(recovery)
 				+ ". Check task_progress action=list by id for current records before continuing any related work. This is not a new assignment. Never repeat uncertain external actions.";
@@ -414,6 +420,20 @@ export default function (pi: ExtensionAPI) {
 
 	// ---------- tools ----------
 	const notBot = { content: [{ type: "text" as const, text: "这个会话不是 bot" }], details: {} };
+	pi.registerTool({
+		name: "bot_state", label: "我的状态", defaultActive: false,
+		description: "Read identity, recent sessions, active tools, pending work and up to five open task summaries. Use task_progress list for full records. Do not take over tasks marked requiresHandover. Null means unknown.",
+		parameters: Type.Object({}),
+		async execute(_id, _params, _signal, _update, ctx) {
+			if (!on()) return notBot;
+			const state = await call("POST", "/api/bot/state", { sid });
+			if (!state?.ok) return { content: [{ type: "text" as const, text: state?.error || "Hub 暂未连接，请稍后重试" }], details: {} };
+			const model = ctx.model ? ctx.model.provider + "/" + ctx.model.id : null;
+			const activeTools = pi.getActiveTools();
+			const result = { ...state, model, activeTools, memorySearchAvailable: activeTools.includes("memory_search") };
+			return { content: [{ type: "text" as const, text: JSON.stringify(result) }], details: {} };
+		},
+	});
 	pi.registerTool({
 		name: "task_progress", label: "任务进度", defaultActive: false,
 		description: "Use action=list to read assigned tasks (optionally by id). For long-term memory use memory_search when available. For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. On conflict stop and list again.",

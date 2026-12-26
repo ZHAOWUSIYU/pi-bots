@@ -33,7 +33,7 @@ export async function testBridge(base, previous, spool) {
 	bridge({
 		on(name, handler) { handlers[name] = handler; },
 		registerCommand() {}, registerTool(tool) { tools[tool.name] = tool; }, appendEntry,
-		getActiveTools: () => active, getAllTools: () => [{ name: "memory_search" }], setActiveTools(names) { active = names; },
+		getActiveTools: () => active, getAllTools: () => [{ name: "memory_search" }, { name: "bot_state" }], setActiveTools(names) { active = names; },
 		sendUserMessage(content) {
 			if (!rejected) throw new Error("simulated rejection");
 			inputs.push(JSON.stringify(content));
@@ -64,6 +64,13 @@ export async function testBridge(base, previous, spool) {
 		assert.ok(active.includes("memory_search"));
 		const sections = { memory: "native RAG context" };
 		await handlers.before_agent_start({ systemPromptOptions: { sections, skills: [] } }, {});
+		assert.ok(active.includes("bot_state"));
+		assert.match(sections["bot-role"], /Bot ID: boss/);
+		const response = await tools.bot_state.execute("query", {}, null, null, { model: { provider: "local", id: "mock" } });
+		const view = JSON.parse(response.content[0].text);
+		assert.equal(view.identity.id, "boss");
+		assert.equal(view.model, "local/mock");
+		assert.equal(view.memorySearchAvailable, true);
 		assert.equal(sections.memory, "native RAG context");
 		assert.ok(active.includes("memory_search"));
 		assert.equal(tools.memory_search, undefined);

@@ -1,7 +1,7 @@
 # Pi Bots (bot-hub + bot-bridge)
 
 Ordinary [pi](https://pi.dev) sessions work together as bots: one supervisor and any number of members.
-The pi sessions are the bots. A web page shows what they do and lets you talk to them; your pi windows, the
+Each bot keeps its identity across pi sessions. A web page shows what they do and lets you talk to them; your pi windows, the
 session sidebar and your pi settings stay as they are.
 
 ```
@@ -125,3 +125,11 @@ A running task whose reporting session is missing is marked **需核对**. The s
 Long-term memory belongs to [memory-rag](https://github.com/ZHAOWUSIYU/memory-rag). Its Pi extension (system/index.ts) handles retrieval, injection and session processing. The Hub keeps operational task state only. It does not install a second memory provider, trigger indexing on acceptance, or provide a keyword fallback.
 
 When Pi loads the extension, newly seeded boss and dv-a definitions allow its memory_search tool. Existing definitions are left intact. For an existing bot with an explicit tool list, check whether memory_search is enabled in the editor. Tool selection alone does not control the extension’s automatic context injection or establish separate memory stores for different roles.
+
+### Persistent identity and bot_state
+
+The basename of `bots/<name>.md` is the identity within a Hub. Keep that name stable. You can change the display label, note, model and optional single-line goal in the editor. **长期目标** is context for future turns and does not start a job. Existing definitions need no migration. Renaming the file does not migrate task ownership.
+
+Use the read-only bot_state tool to inspect the current session, actual Pi model and tools, configured identity, pending message and decision counts, online teammates and open work. A null budget means no budget data is available. Tool visibility is not a guarantee of external permissions. The Hub keeps 20 distinct recent session references per role in members.json and returns up to five other sessions and five open tasks. For full text use task_progress with action=list and the task ID. A requiresHandover flag means the original session owns the checkpoint. Confirm the old run has stopped before resuming through the task page.
+
+The Hub records session references, not copies of Pi transcripts. This feature does not open old sessions or change memory-rag settings.

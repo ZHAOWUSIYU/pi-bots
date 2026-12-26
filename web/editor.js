@@ -1,7 +1,7 @@
 // The window to add a bot or change one: basics on the left, the prompt / tools / skills as tabs on the right.
 /* global $, esc, post, S, setFilter, initial */
 let CAT = null, ED = null;
-const COMM = ["send_to_bot", "tell_user", "wait_reply", "ask_human"];
+const COMM = ["bot_state", "task_progress", "send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const BASIC = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 const TEAMT = ["run_gate", "create_bot", "update_bot", "remove_bot", "list_bots"];
 const SWATCH = ["#3a9e8f", "#4a7bea", "#d98b3a", "#c25a8a", "#6b8f3a", "#3a8ab0", "#7c5cd6", "#8a6d3b"];
@@ -14,7 +14,7 @@ window.editBot = async n => {
   const used = new Set(S.bots.map(b => b.color || color(b.role)));
   const shown = n ? color(n) : "";
   const col = def.color || (/^#/.test(shown) ? shown : "") || SWATCH.find(x => !used.has(x)) || SWATCH[0];
-  ED = { fresh: !n, name: n || "", nameTouched: !!n, label: def.label || "", note: def.note || "", model: def.model || "", color: col,
+  ED = { fresh: !n, name: n || "", nameTouched: !!n, label: def.label || "", note: def.note || "", goal: def.goal || "", model: def.model || "", color: col,
     tools: def.tools ? [...def.tools] : null, skills: def.skills ? [...def.skills] : n ? null : [], prompt: def.prompt || "", tab: "prompt", q: "" };
   drawEditor(); $("ed").classList.add("show"); setTimeout(() => $(n ? "edPrompt" : "edLabel")?.focus(), 50);
 };
@@ -25,7 +25,7 @@ $("ed").onclick = e => { if (e.target.id === "ed") closeEd(); };
 
 function keepFields() {
   if (!ED) return;
-  for (const k of ["name", "label", "note", "model", "prompt"]) { const el = $("ed" + k[0].toUpperCase() + k.slice(1)); if (el) ED[k] = el.value; }
+  for (const k of ["name", "label", "note", "goal", "model", "prompt"]) { const el = $("ed" + k[0].toUpperCase() + k.slice(1)); if (el) ED[k] = el.value; }
   const q = $("edQ"); if (q) ED.q = q.value;
 }
 window.edTab = t => { keepFields(); ED.tab = t; drawEditor(); };
@@ -41,11 +41,11 @@ window.edNameInput = el => { ED.nameTouched = true; ED.name = el.value; };
 window.edFilter = el => { ED.q = el.value; const box = $("edList"); if (box) box.innerHTML = listHTML(); };
 
 function avatarText() { const n = ED.label || ED.name || "?"; return /^[\u4e00-\u9fff]/.test(n) ? n[0] : (n.replace(/^[a-z]+-/i, "") || n).toUpperCase().slice(0, 2); }
-// the four tools to talk: always on for a bot, listed (locked) so you see them; the host may not report them
-const COMM_DESC = { send_to_bot: "给别的 bot 发消息", tell_user: "在网页上告诉你一件事（不用你决定）", wait_reply: "等别人回复", ask_human: "把要你决定的事放进收件箱，等你回答" };
+// the built-in bot tools: always on for a bot, listed (locked) so you see them; the host may not report them
+const COMM_DESC = { bot_state: "查询身份、当前会话和任务", task_progress: "查询和汇报任务进度", send_to_bot: "给别的 bot 发消息", tell_user: "在网页上告诉你一件事（不用你决定）", wait_reply: "等别人回复", ask_human: "把要你决定的事放进收件箱，等你回答" };
 function commItems() { return COMM.map(n => (CAT.tools || []).find(t => t.name === n) || { name: n, description: COMM_DESC[n] }); }
 function toolItems() { return (CAT.tools || []).filter(t => !COMM.includes(t.name)); }
-function toolGroup(t) { const m = t.name.match(/^mcp__([^_]+(?:_[^_]+)*?)__/); return COMM.includes(t.name) ? "说话（总是开着）" : BASIC.includes(t.name) || t.name === "powershell" ? "基本" : TEAMT.includes(t.name) ? "团队" : m ? "MCP · " + m[1] : "其他"; }
+function toolGroup(t) { const m = t.name.match(/^mcp__([^_]+(?:_[^_]+)*?)__/); return COMM.includes(t.name) ? "内置（总是开着）" : BASIC.includes(t.name) || t.name === "powershell" ? "基本" : TEAMT.includes(t.name) ? "团队" : m ? "MCP · " + m[1] : "其他"; }
 function firstLine(s) { return String(s || "").split(/(?<=[.。])\s|\n/)[0]; }
 
 function listHTML() {
@@ -53,7 +53,7 @@ function listHTML() {
   const items = (k === "tools" ? [...commItems(), ...toolItems()] : (CAT.skills || [])).filter(x => !q || x.name.toLowerCase().includes(q) || String(x.description || "").toLowerCase().includes(q));
   const groupOf = k === "tools" ? toolGroup : x => (x.extra ? "dv-skills" : "pi 加载的");
   const groups = [...new Set(items.map(groupOf))];
-  const order = k === "tools" ? ["说话（总是开着）", "基本", "团队", ...groups.filter(g => g.startsWith("MCP")).sort(), "其他"] : ["pi 加载的", "dv-skills"];
+  const order = k === "tools" ? ["内置（总是开着）", "基本", "团队", ...groups.filter(g => g.startsWith("MCP")).sort(), "其他"] : ["pi 加载的", "dv-skills"];
   if (!items.length) return `<div class="nil">${q ? "没有匹配的" : k === "tools" ? "还不知道有哪些工具：在 pi 里 /bot on 一次" : "没有找到 skills"}</div>`;
   return order.map(g => {
     const xs = items.filter(x => groupOf(x) === g); if (!xs.length) return "";
@@ -93,6 +93,7 @@ function drawEditor() {
         <div class="sws">${SWATCH.map(c => `<button class="swc ${c === col ? "on" : ""}" style="background:${c}" onclick="edColor('${c}')" title="颜色"></button>`).join("")}</div></div>
       <label>显示名<input id="edLabel" value="${esc(e.label)}" placeholder="DV-B" oninput="edLabelInput(this)"></label>
       <label>名字 <span class="tiny">发消息时用，小写字母、数字、-</span><input id="edName" value="${esc(e.name)}" ${e.fresh ? "" : "disabled"} placeholder="dv-b" oninput="edNameInput(this)"></label>
+      <label>长期目标<input id="edGoal" value="${esc(e.goal)}" placeholder="可选，跨会话保留"></label>
       <label>一句话说明<input id="edNote" value="${esc(e.note)}" placeholder="写 case / 看波形 …"></label>
       <label>模型<select id="edModel"><option value="">跟 pi 当前的${CAT.current ? "（" + esc(CAT.current.split("/").pop()) + "）" : ""}</option>
         ${[...new Set([...(e.model ? [e.model] : []), ...models])].map(m => `<option value="${esc(m)}" ${m === e.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select></label>
@@ -113,7 +114,7 @@ function drawEditor() {
 
 window.saveBot = async () => {
   keepFields(); const e = ED;
-  const b = { name: e.name.trim().toLowerCase(), label: e.label.trim(), note: e.note.trim(), model: e.model.trim(), color: e.color, prompt: e.prompt, tools: e.tools, skills: e.skills };
+  const b = { name: e.name.trim().toLowerCase(), label: e.label.trim(), note: e.note.trim(), goal: e.goal.trim(), model: e.model.trim(), color: e.color, prompt: e.prompt, tools: e.tools, skills: e.skills };
   if (!b.name) { $("edErr").textContent = "先填显示名或名字"; return; }
   const r = await post(e.fresh ? "/api/bot/create" : "/api/bot/update", b);
   if (!r.ok) { $("edErr").textContent = r.error || "没保存成功"; return; }

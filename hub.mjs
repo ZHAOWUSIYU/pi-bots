@@ -1,3 +1,4 @@
+import { botState, registerSession } from "./lib/state.mjs";
 import { changeTask, assignment, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
@@ -143,7 +144,7 @@ function defError(d, isNew) {
 }
 function cleanDef(b) {
 	const list = v => v === null || v === undefined ? undefined : (Array.isArray(v) ? v : String(v).split(",")).map(x => String(x).trim()).filter(Boolean);
-	return { name: String(b.name || "").trim().toLowerCase(), label: String(b.label || "").trim(), color: String(b.color || "").trim(), model: String(b.model || "").trim(), note: String(b.note || "").trim(), tools: list(b.tools), skills: list(b.skills), prompt: String(b.prompt || "") };
+	return { name: String(b.name || "").trim().toLowerCase(), label: String(b.label || "").trim(), color: String(b.color || "").trim(), model: String(b.model || "").trim(), note: String(b.note || "").trim(), goal: String(b.goal || "").trim(), tools: list(b.tools), skills: list(b.skills), prompt: String(b.prompt || "") };
 }
 function openMember(name) {
 	const m = members[name] ||= {}; m.removed = false; m.opening = true; persist();
@@ -161,11 +162,11 @@ function createBot(d, by) {
 }
 function updateBot(d, by) {
 	const old = readDef(DEFS, d.name); if (!old) return { ok: false, error: `没有 ${d.name}` };
-	const merged = { ...old }; for (const k of ["label", "color", "model", "note", "tools", "skills", "prompt"]) if (d[k] !== undefined) merged[k] = d[k];
+	const merged = { ...old }; for (const k of ["label", "color", "model", "note", "goal", "tools", "skills", "prompt"]) if (d[k] !== undefined) merged[k] = d[k];
 	const err = defError(merged, false); if (err) return { ok: false, error: err };
 	writeDef(DEFS, merged);
 	addFeed({ kind: "note", text: `${by} 改了 ${merged.label || defaultLabel(d.name)} 的定义（下一轮生效）`, tags: [d.name] });
-	const b = findRole(d.name); if (b) deliverCtl(b.sid, { op: "def" });
+	for (const b of bots.values()) if (b.role === d.name && b.lastSeen) deliverCtl(b.sid, { op: "def" });
 	pushBots(); return { ok: true };
 }
 function removeBot(name, by) {
@@ -416,6 +417,14 @@ const server = http.createServer(async (req, res) => {
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
 		if (u.pathname === "/api/state") return json(res, 200, { tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/bot/state" && req.method === "POST") {
+			const { sid } = await body(req);
+			const bot = bots.get(sid);
+			if (!bot || now() - bot.lastSeen >= 30_000) return json(res, 200, { ok: false, rehello: true });
+			const def = NAME_RE.test(bot.role) && defFor(bot.role);
+			if (!def) return json(res, 200, { ok: false, error: "Bot 定义不存在" });
+			return json(res, 200, { ok: true, ...botState(bot, def, members[bot.role], teamView(), tasks, pending, todos) });
+		}
 		if (u.pathname === "/api/tasks" && req.method === "POST") {
 			const input = await body(req);
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
@@ -458,6 +467,7 @@ const server = http.createServer(async (req, res) => {
 		if (u.pathname === "/api/bot/request" && req.method === "POST") {
 			const b = await body(req); const bot = bots.get(b.sid);
 			const op = b.op; const d = cleanDef(b.def || {});
+			delete d.goal; // long-term goals are edited by the person
 			if (op === "create") { const err = defError(d, true); if (err) return json(res, 200, { ok: false, error: err }); }
 			else if (!readDef(DEFS, d.name)) return json(res, 200, { ok: false, error: `没有 ${d.name}` });
 			if (op === "update") for (const k of Object.keys(d)) if (b.def[k] === undefined) delete d[k];
@@ -507,11 +517,19 @@ const server = http.createServer(async (req, res) => {
 			for (const other of bots.values()) {
 				if (other.role === fresh.role && now() - other.lastSeen >= 30_000) releaseInbox(other);
 			}
-			if (old.role && old.role !== fresh.role) releaseInbox(old);
+			if (old.role && old.role !== fresh.role) {
+				releaseInbox(old);
+				fresh.sessionFile = b.sessionFile;
+				fresh.cwd = b.cwd;
+			}
 			fresh.ackV1 = b.ackV1 === true;
 			for (const msg of inbox.get(b.sid) || []) offered.delete(msg);
 			bots.set(b.sid, fresh);
-			if (fresh.role && fresh.sessionFile) { const m = members[fresh.role] ||= {}; m.sessionFile = fresh.sessionFile; m.opening = false; persist(); }
+			if (NAME_RE.test(fresh.role) && typeof fresh.sid === "string" && fresh.sid) {
+				if (!Object.hasOwn(members, fresh.role)) members[fresh.role] = {};
+				registerSession(members[fresh.role], fresh);
+				save("members.json", members);
+			}
 			const h = held.get(fresh.role); if (h?.length) { held.delete(fresh.role); for (const m of h) deliver(b.sid, m); }
 			pushBots(); pushProgress();
 			const lastNote = [...feed].reverse().find(f => f.kind === "note" && f.tags?.[0] === fresh.role && /上线|下线/.test(f.text));
