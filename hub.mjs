@@ -20,7 +20,7 @@ import { NAME_RE, readDef, writeDef, listDefs, scanSkills } from "./lib/def.mjs"
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.BOT_HUB_PORT || 8815);
 const DATA = process.env.BOT_HUB_DATA || path.join(HERE, "data");
-const CFG_FILE = fs.existsSync(path.join(HERE, "config.json")) ? path.join(HERE, "config.json") : path.join(HERE, "config.example.json");
+const CFG_FILE = process.env.BOT_HUB_CONFIG || (fs.existsSync(path.join(HERE, "config.json")) ? path.join(HERE, "config.json") : path.join(HERE, "config.example.json"));
 const CFG = JSON.parse(fs.readFileSync(CFG_FILE, "utf8"));
 const IDLE_EXIT_MS = 12 * 3600_000;
 const DEFS = process.env.BOT_HUB_DEFS || path.join(HERE, "bots");
@@ -214,11 +214,24 @@ function progressView() { const out = {}; for (const m of Object.keys(CFG.module
 function pushProgress() { push("progress", progressView()); }
 
 // ---------- delivery ----------
+// Keep the queue until a live poll takes it. Multiple polls must not share a batch.
+function takeInbox(sid) {
+	const messages = inbox.get(sid) || [];
+	const ids = new Set(messages.filter(m => !m.ctl).map(m => m.seq));
+	if (ids.size) snapshot(pending.filter(entry => !ids.has(entry.msg.seq)));
+	inbox.delete(sid);
+	return messages;
+}
 function deliver(sid, msg) {
 	const q = inbox.get(sid) || []; q.push(msg); inbox.set(sid, q);
-	const ps = pollers.get(sid) || []; pollers.delete(sid);
-	for (const res of ps) { clearTimeout(res._t); json(res, 200, { messages: inbox.get(sid) }); }
-	if (ps.length) inbox.set(sid, []);
+	const ps = pollers.get(sid);
+	while (ps?.length) {
+		const res = ps.shift(); clearTimeout(res._t);
+		if (res.destroyed || res.writableEnded) continue;
+		json(res, 200, { messages: takeInbox(sid) });
+		break;
+	}
+	if (!ps?.length) pollers.delete(sid);
 }
 function wakeWaiters(toRole, msg) {
 	for (let i = waiters.length - 1; i >= 0; i--) {
@@ -230,20 +243,49 @@ function wakeWaiters(toRole, msg) {
 function withFiles(m) { return { ...m, images: (m.images || []).map(i => ({ ...i, file: path.join(FILES, path.basename(i.url)) })) }; }
 // messages for a defined bot whose session is not up yet; handed over when it says hello
 const held = new Map();          // role -> [message]
+// Session ids change on restart. Rebuild routing by role, independently of feed retention.
+const spool = "pending.json";
+const saved = fs.existsSync(path.join(DATA, spool)) ? readJson(path.join(DATA, spool)) : { seq: 0, entries: [] };
+let pending = saved.entries;
+seq = Math.max(seq, saved.seq);
+function snapshot(entries) {
+	save(spool, { seq, entries });
+	pending = entries;
+}
+function hold(role, msg) {
+	const q = held.get(role) || [];
+	q.push(msg);
+	held.set(role, q);
+}
+for (const { role, msg } of pending) hold(role, msg);
+
+// An exiting session may still own unread work. Control messages belong to that session only.
+function releaseInbox(bot) {
+	const q = inbox.get(bot.sid);
+	if (!q) return;
+	inbox.delete(bot.sid);
+	for (const msg of q) if (!msg.ctl) hold(bot.role, msg);
+	held.get(bot.role)?.sort((a, b) => a.seq - b.seq);
+}
+
 function send(from, to, text, extra = {}, images = []) {
 	to = String(to || "").toLowerCase();
-	const target = findRole(to);
+	const candidate = findRole(to);
+	const target = candidate && now() - candidate.lastSeen < 30_000 ? candidate : null;
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
 	const defined = !target && readDef(DEFS, to);
 	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
+	const msg = { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
+		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
+	if (defined || (target && !target.waiting)) snapshot([...pending, { role: to, msg }]);
 	if (!target && defined) {
-		const q = held.get(to) || []; q.push({ seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text, images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) }); held.set(to, q);
+		hold(to, msg);
 		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
 		else if (!members[to]?.opening) openMember(to);
 		return { ok: true, seq: item.seq, delivered: false, held: true };
 	}
 	if (!target) { addFeed({ kind: "note", text: `没有叫 ${to} 的 bot`, tags: [fromBot.role] }); return { ok: false, error: `no bot named ${to}` }; }
-	if (!target.waiting) deliver(target.sid, { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text, images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) });
+	if (!target.waiting) deliver(target.sid, msg);
 	wakeWaiters(target.role, item);
 	return { ok: true, seq: item.seq, delivered: !target.waiting };
 }
@@ -399,6 +441,9 @@ const server = http.createServer(async (req, res) => {
 			const b = await body(req);
 			const old = bots.get(b.sid) || {};
 			const fresh = { ...old, ...b, role: String(b.role || old.role || "").toLowerCase(), lastSeen: now(), state: old.state || "idle" };
+			for (const other of bots.values()) {
+				if (other.role === fresh.role && now() - other.lastSeen >= 30_000) releaseInbox(other);
+			}
 			bots.set(b.sid, fresh);
 			if (fresh.role && fresh.sessionFile) { const m = members[fresh.role] ||= {}; m.sessionFile = fresh.sessionFile; m.opening = false; persist(); }
 			const h = held.get(fresh.role); if (h?.length) { held.delete(fresh.role); for (const m of h) deliver(b.sid, m); }
@@ -409,7 +454,7 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/bye" && req.method === "POST") {
 			const b = await body(req); const x = bots.get(b.sid);
-			if (x) { x.lastSeen = 0; x.state = "idle"; x.waiting = false; addFeed({ kind: "note", text: `${roleLabel(x)} 下线`, tags: [x.role] }); pushBots(); }
+			if (x) { releaseInbox(x); x.lastSeen = 0; x.state = "idle"; x.waiting = false; addFeed({ kind: "note", text: `${roleLabel(x)} 下线`, tags: [x.role] }); pushBots(); }
 			return json(res, 200, { ok: true });
 		}
 		if (u.pathname === "/api/event" && req.method === "POST") {
@@ -428,11 +473,16 @@ const server = http.createServer(async (req, res) => {
 			if (!b) return json(res, 200, { rehello: true, messages: [] });
 			b.lastSeen = now();
 			const q = inbox.get(sid) || [];
-			if (q.length) { inbox.set(sid, []); return json(res, 200, { messages: q }); }
+			if (q.length) return json(res, 200, { messages: takeInbox(sid) });
 			const wait = Math.min(25_000, Number(u.searchParams.get("wait") || 20_000));
 			res._t = setTimeout(() => { const ps = pollers.get(sid) || []; pollers.set(sid, ps.filter(r => r !== res)); json(res, 200, { messages: [] }); }, wait);
 			const ps = pollers.get(sid) || []; ps.push(res); pollers.set(sid, ps);
-			req.on("close", () => clearTimeout(res._t));
+			res.on("close", () => {
+				clearTimeout(res._t);
+				const list = pollers.get(sid);
+				const i = list?.indexOf(res);
+				if (i >= 0) list.splice(i, 1);
+			});
 			return;
 		}
 		if (u.pathname === "/api/send" && req.method === "POST") {
@@ -499,7 +549,7 @@ const server = http.createServer(async (req, res) => {
 server.on("error", e => { console.error(String(e)); process.exit(1); });
 // sessions made bots before definitions existed (/bot boss, /bot dv-a) find theirs at once
 seedDefs();
-server.listen(PORT, "127.0.0.1", () => console.log(`bot-hub http://127.0.0.1:${PORT}/`));
+server.listen(PORT, "127.0.0.1", () => console.log(`bot-hub http://127.0.0.1:${server.address().port}/`));
 setInterval(() => {
 	let changed = false;
 	for (const b of bots.values()) { const alive = now() - b.lastSeen < 30_000; if (b._alive !== alive) { b._alive = alive; changed = true; } }

@@ -1,0 +1,70 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-restart-"));
+const config = path.join(root, "config.json");
+fs.writeFileSync(config, JSON.stringify({ modules: {} }));
+let hub, base;
+async function stop() {
+	if (!hub || hub.exitCode !== null || hub.signalCode) return;
+	const exited = once(hub, "exit");
+	hub.kill("SIGKILL");
+	await exited;
+}
+async function restart() {
+	await stop();
+	hub = spawn(process.execPath, [fileURLToPath(new URL("../hub.mjs", import.meta.url))], {
+		env: { ...process.env, BOT_HUB_PORT: "0", BOT_HUB_CONFIG: config,
+			BOT_HUB_DATA: path.join(root, "data"), BOT_HUB_DEFS: path.join(root, "bots") },
+		stdio: ["ignore", "pipe", "inherit"]
+	});
+	const [line] = await once(hub.stdout, "data", { signal: AbortSignal.timeout(5000) });
+	base = String(line).match(/http:\/\/127\.0\.0\.1:\d+\//)[0] + "api/";
+}
+async function api(route, data) {
+	const res = await fetch(base + route, { signal: AbortSignal.timeout(3000),
+		...(data && { method: "POST", body: JSON.stringify(data) }) });
+	assert.equal(res.status, 200);
+	return res.json();
+}
+const hello = (sid, role = "boss") => api("hello", { sid, role });
+const poll = sid => api("poll?wait=50&sid=" + sid).then(r => r.messages.map(m => m.text));
+const send = text => api("send", { to: "boss", text });
+try {
+	await restart();
+	const first = await send("offline");
+	assert.equal(first.held, true);
+	await restart();
+	await hello("a");
+	const next = await send("online");
+	assert.ok(next.seq > first.seq);
+	await restart();
+	await hello("other", "dv-a");
+	assert.deepEqual(await poll("other"), []);
+	await hello("b");
+	assert.deepEqual(await poll("b"), ["offline", "online"]);
+	await restart();
+	await hello("c");
+	assert.deepEqual(await poll("c"), []);
+	const waiting = api("poll?wait=1500&sid=c");
+	await api("seq");
+	await send("live");
+	assert.equal((await waiting).messages[0].text, "live");
+	await send("before bye");
+	await api("bye", { sid: "c" });
+	assert.equal((await send("after bye")).held, true);
+	await hello("d");
+	assert.deepEqual(await poll("d"), ["before bye", "after bye"]);
+	await restart();
+	await hello("e");
+	assert.deepEqual(await poll("e"), []);
+	console.log("ok: crash recovery, ordering, role isolation, reconnect and no replay after polling");
+} finally {
+	await stop();
+	fs.rmSync(root, { recursive: true, force: true });
+}
