@@ -122,7 +122,7 @@ export default function (pi: ExtensionAPI) {
 	let def: Def | null = null;
 	let sid = "";
 	let ctxRef: ExtensionContext | undefined;
-	let polling = false, stopped = true;
+	let generation = 0, stopped = true;
 	let seen = new Set<number>();
 	let maxSeen = 0;
 	let pending: Msg[] = [];
@@ -170,12 +170,11 @@ export default function (pi: ExtensionAPI) {
 		} catch (e) { ctx.ui.notify(`bot-bridge：消息没能送进会话：${(e as Error).message}`, "error"); }
 	}
 
-	async function pollLoop() {
-		if (polling) return; polling = true;
-		while (on()) {
+	async function pollLoop(epoch: number) {
+		while (on() && generation === epoch) {
 			const r = await call("GET", `/api/poll?sid=${encodeURIComponent(sid)}&wait=20000`, undefined, 26000);
-			if (!on()) break;
-			if (!r) { await ensureHub(); if (ctxRef) await hello(ctxRef); await new Promise((x) => setTimeout(x, 1000)); continue; }
+			if (!on() || epoch !== generation) break;
+			if (!r) { await ensureHub(); if (epoch === generation && ctxRef) await hello(ctxRef); await new Promise((x) => setTimeout(x, 1000)); continue; }
 			if (r.rehello && ctxRef) { await hello(ctxRef); continue; }
 			const all: Msg[] = r.messages || [];
 			if (all.some((m) => m.ctl?.op === "def")) defDirty = true;
@@ -190,7 +189,6 @@ export default function (pi: ExtensionAPI) {
 				pending.push(...fresh.filter((m) => m.from !== "user"));
 			} else inject(fresh);
 		}
-		polling = false;
 	}
 
 	// the tools of this bot: its definition's list (missing: what was on before), plus the ones a bot needs to talk
@@ -226,6 +224,8 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function start(ctx: ExtensionContext) {
+		const epoch = ++generation;
+		pending = []; seen.clear(); maxSeen = 0; recovery = []; def = null;
 		ctxRef = ctx; sid = ctx.sessionManager.getSessionId(); stopped = false;
 		if (!(await ensureHub())) { ctx.ui.notify("bot-bridge：bot-hub 起不来（端口 " + PORT + "）", "error"); return; }
 		receipts.clear();
@@ -239,12 +239,12 @@ export default function (pi: ExtensionAPI) {
 		if (heartbeat) clearInterval(heartbeat);
 		heartbeat = setInterval(() => { if (on()) { report({ type: "state", state: busy ? "working" : "idle" }); reportTools(); } }, 15_000); heartbeat.unref?.();
 		lastTools = ""; reportTools();
-		void pollLoop();
+		void pollLoop(epoch);
 		ctx.ui.setStatus?.("bot-bridge", `bot: ${label()} · http://127.0.0.1:${PORT}/`);
 	}
 	function stop(ctx?: ExtensionContext) {
 		if (role && sid) void call("POST", "/api/bye", { sid });
-		stopped = true; if (heartbeat) clearInterval(heartbeat); heartbeat = undefined;
+		generation++; stopped = true; if (heartbeat) clearInterval(heartbeat); heartbeat = undefined;
 		pi.setActiveTools(pi.getActiveTools().filter((t) => !OWN.includes(t)));
 		ctx?.ui.setStatus?.("bot-bridge", undefined as any);
 	}
@@ -415,7 +415,8 @@ export default function (pi: ExtensionAPI) {
 		busy = false;
 		report({ type: "state", state: "idle", detail: "" });
 		const left = pending.filter((m) => !consumed(m)); pending = [];
-		if (left.length) setTimeout(() => inject(left), 50);
+		const epoch = generation;
+		if (left.length) setTimeout(() => { if (generation === epoch) inject(left); }, 50);
 	});
 
 	// ---------- tools ----------
@@ -456,13 +457,13 @@ export default function (pi: ExtensionAPI) {
 			if (p.to === "user") return tellUser({ text: p.text, images: p.images });
 			const r = await call("POST", "/api/send", { from: sid, to: p.to, text: p.text, images: (p.images || []).map((f: string) => ({ path: f })) }, 15000);
 			if (r?.seq) note(r.seq);
-			return { content: [{ type: "text", text: r?.ok ? (r.held ? `${p.to} 的会话还没开，消息留着，它上线就收到` : `已发给 ${p.to}`) : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
+			return { content: [{ type: "text" as const, text: r?.ok ? (r.held ? `${p.to} 的会话还没开，消息留着，它上线就收到` : `已发给 ${p.to}`) : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
 		},
 	});
 
 	async function tellUser(p: any) {
 		const r = await call("POST", "/api/tell", { sid, title: p.title, text: p.text, images: (p.images || []).map((f: string) => ({ path: f })) }, 15000);
-		return { content: [{ type: "text", text: r?.ok ? "已发给用户（显示在网页动态里）" : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
+		return { content: [{ type: "text" as const, text: r?.ok ? "已发给用户（显示在网页动态里）" : `没发出去：${r?.error || "bot-hub 没有响应"}` }], details: {} };
 	}
 	pi.registerTool({
 		name: "tell_user", label: "告诉用户", defaultActive: false,
@@ -479,7 +480,9 @@ export default function (pi: ExtensionAPI) {
 		const local = pending.filter((m) => !consumed(m)); pending = [];
 		if (local.length) { accept(local); return local; }
 		report({ type: "state", state: "waiting", detail: "等回复" });
+		const epoch = generation;
 		const r = await call("GET", `/api/wait?sid=${encodeURIComponent(sid)}&since=${maxSeen}&timeout=${Math.round(minutes * 60_000)}`, undefined, minutes * 60_000 + 10_000, signal);
+		if (epoch !== generation || r?.interrupted) return null;
 		report({ type: "state", state: "working" });
 		if (!r) return null;
 		const got: Msg[] = (r.replies || []).filter((m: any) => !consumed(m)).map((m: any) => ({ id: m.id, seq: m.seq, from: m.from, fromLabel: m.fromLabel, text: m.text, images: m.images }));

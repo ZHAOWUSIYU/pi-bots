@@ -258,11 +258,16 @@ function deliver(sid, msg) {
 	}
 	if (!ps?.length) pollers.delete(sid);
 }
-function wakeWaiters(toRole, msg) {
-	for (let i = waiters.length - 1; i >= 0; i--) {
-		const w = waiters[i];
-		const b = bots.get(w.sid);
-		if (b && b.role === toRole && msg.seq > w.since) { clearTimeout(w.timer); waiters.splice(i, 1); json(w.res, 200, { replies: [withFiles(msg)] }); }
+function endRequests(sid) {
+	for (const res of pollers.get(sid) || []) {
+		clearTimeout(res._t);
+		json(res, 200, { messages: [], rehello: true });
+	}
+	pollers.delete(sid);
+	for (const w of waiters.filter(w => w.sid === sid)) {
+		waiters.splice(waiters.indexOf(w), 1);
+		clearTimeout(w.timer);
+		json(w.res, 200, { replies: [], interrupted: true });
 	}
 }
 function withFiles(m) { return { ...m, images: (m.images || []).map(i => ({ ...i, file: path.join(FILES, path.basename(i.url)) })) }; }
@@ -294,11 +299,20 @@ for (const { role, msg } of pending) hold(role, msg);
 
 // An exiting session may still own unread work. Control messages belong to that session only.
 function releaseInbox(bot) {
+	endRequests(bot.sid);
 	const q = inbox.get(bot.sid);
 	if (!q) return;
 	inbox.delete(bot.sid);
 	for (const msg of q) if (!msg.ctl) hold(bot.role, msg);
 	held.get(bot.role)?.sort((a, b) => a.seq - b.seq);
+}
+
+function routeHeld(bot) {
+	if (!bot || now() - bot.lastSeen >= 30_000) return;
+	const queued = held.get(bot.role);
+	if (!queued?.length) return;
+	held.delete(bot.role);
+	for (const msg of queued) deliver(bot.sid, msg);
 }
 
 function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
@@ -310,7 +324,8 @@ function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 	const item = addFeed({ kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
 	const msg = { taskId: extra.taskId, id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
-	if (defined || (target && (!target.waiting || target.ackV1))) snapshot([...pending, { role: to, msg }], nextTasks);
+	const waiter = target && waiters.find(w => w.sid === target.sid && item.seq > w.since && !w.res.destroyed);
+	if (defined || (target && (!waiter || target.ackV1))) snapshot([...pending, { role: to, msg }], nextTasks);
 	else if (target && extra.taskId) snapshot(pending, nextTasks);
 	if (!target && defined) {
 		hold(to, msg);
@@ -319,7 +334,7 @@ function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 		return { ok: true, seq: item.seq, delivered: false, held: true };
 	}
 	if (!target) { addFeed({ kind: "note", text: `没有叫 ${to} 的 bot`, tags: [fromBot.role] }); return { ok: false, error: `no bot named ${to}` }; }
-	if (!target.waiting) deliver(target.sid, msg);
+	if (!waiter) deliver(target.sid, msg);
 	else if (target.ackV1) {
 		// wait_reply has priority over a concurrent poll. Keep a retry copy.
 		const q = inbox.get(target.sid) || [];
@@ -327,8 +342,12 @@ function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 		inbox.set(target.sid, q);
 		offered.add(msg);
 	}
-	wakeWaiters(target.role, item);
-	return { ok: true, seq: item.seq, delivered: !target.waiting };
+	if (waiter) {
+		waiters.splice(waiters.indexOf(waiter), 1);
+		clearTimeout(waiter.timer);
+		json(waiter.res, 200, { replies: [withFiles(item)] });
+	}
+	return { ok: true, seq: item.seq, delivered: !waiter };
 }
 
 // ---------- gate ----------
@@ -518,6 +537,7 @@ const server = http.createServer(async (req, res) => {
 				if (other.role === fresh.role && now() - other.lastSeen >= 30_000) releaseInbox(other);
 			}
 			if (old.role && old.role !== fresh.role) {
+				fresh.waiting = false;
 				releaseInbox(old);
 				fresh.sessionFile = b.sessionFile;
 				fresh.cwd = b.cwd;
@@ -530,7 +550,8 @@ const server = http.createServer(async (req, res) => {
 				registerSession(members[fresh.role], fresh);
 				save("members.json", members);
 			}
-			const h = held.get(fresh.role); if (h?.length) { held.delete(fresh.role); for (const m of h) deliver(b.sid, m); }
+			routeHeld(fresh);
+			if (old.role && old.role !== fresh.role) routeHeld(findRole(old.role));
 			pushBots(); pushProgress();
 			const lastNote = [...feed].reverse().find(f => f.kind === "note" && f.tags?.[0] === fresh.role && /上线|下线/.test(f.text));
 			if ((!old.role || old.role !== fresh.role) && !(lastNote && /上线/.test(lastNote.text))) addFeed({ kind: "note", text: `${roleLabel(fresh)} 上线`, tags: [fresh.role] });
@@ -538,12 +559,18 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/bye" && req.method === "POST") {
 			const b = await body(req); const x = bots.get(b.sid);
-			if (x) { releaseInbox(x); x.lastSeen = 0; x.state = "idle"; x.waiting = false; addFeed({ kind: "note", text: `${roleLabel(x)} 下线`, tags: [x.role] }); pushBots(); }
+			if (x) {
+				releaseInbox(x);
+				x.lastSeen = 0; x.state = "idle"; x.waiting = false;
+				routeHeld(findRole(x.role));
+				addFeed({ kind: "note", text: `${roleLabel(x)} 下线`, tags: [x.role] });
+				pushBots();
+			}
 			return json(res, 200, { ok: true });
 		}
 		if (u.pathname === "/api/event" && req.method === "POST") {
 			const { sid, ev } = await body(req); const b = bots.get(sid);
-			if (!b) return json(res, 200, { ok: false, rehello: true });
+			if (!b?.lastSeen) return json(res, 200, { ok: false, rehello: true });
 			b.lastSeen = now();
 			if (ev.type === "state") { b.state = ev.state; b.detail = ev.detail || ""; if (ev.task !== undefined) b.task = ev.task; pushBots(); }
 			else if (ev.type === "tool") addFeed({ kind: "act", by: b.role, text: ev.text, err: !!ev.err, tags: [b.role] });
@@ -559,7 +586,7 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/poll") {
 			const sid = u.searchParams.get("sid"); const b = bots.get(sid);
-			if (!b) return json(res, 200, { rehello: true, messages: [] });
+			if (!b?.lastSeen) return json(res, 200, { rehello: true, messages: [] });
 			b.lastSeen = now();
 			const q = inbox.get(sid) || [];
 			if (q.some(m => !offered.has(m))) return json(res, 200, { messages: takeInbox(sid) });
@@ -582,10 +609,13 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/wait") {
 			const sid = u.searchParams.get("sid"); const b = bots.get(sid);
-			if (!b) return json(res, 200, { replies: [], error: "unknown session" });
+			if (!b?.lastSeen) return json(res, 200, { replies: [], error: "unknown session" });
 			const since = Number(u.searchParams.get("since") || 0);
 			const timeout = Math.min(30 * 60_000, Number(u.searchParams.get("timeout") || 600_000));
-			const got = feed.filter(f => f.kind === "msg" && f.to === b.role && f.seq > since).map(withFiles);
+			// A role can have several sessions. Only the addressed session owns a delivery.
+			const got = b.ackV1
+				? (inbox.get(sid) || []).filter(m => !m.ctl && m.seq > since)
+				: feed.filter(f => f.kind === "msg" && f.to === b.role && f.seq > since).map(withFiles);
 			if (got.length) {
 				const ids = new Set(got.map(m => m.id));
 				for (const m of inbox.get(sid) || []) if (m.id && ids.has(m.id)) offered.add(m);
