@@ -1,0 +1,68 @@
+// Run the actual extension against the test Hub without loading a model or Pi.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export async function testBridge(base, previous, spool) {
+	const url = new URL("../bridge/index.ts", import.meta.url);
+	const hooks = registerHooks({
+		resolve(name, ctx, next) {
+			if (name === "typebox") return { shortCircuit: true,
+				url: "data:text/javascript,export const Type=new Proxy({}, {get(){return function(){}}})" };
+			return next(name, ctx);
+		},
+		load(name, ctx, next) {
+			if (name === url.href) return { shortCircuit: true, format: "module",
+				source: stripTypeScriptTypes(fs.readFileSync(url, "utf8")) };
+			return next(name, ctx);
+		}
+	});
+	const old = process.env.BOT_HUB_PORT;
+	process.env.BOT_HUB_PORT = new URL(base).port;
+	const { default: bridge } = await import(url.href);
+	hooks.deregister();
+	if (old === undefined) delete process.env.BOT_HUB_PORT;
+	else process.env.BOT_HUB_PORT = old;
+
+	let rejected = false;
+	const handlers = {}, inputs = [], entries = [];
+	const appendEntry = (customType, data) => entries.push({ type: "custom", customType, data });
+	appendEntry("bot-bridge-role", { role: "boss" });
+	appendEntry("bot-bridge-receipt-v1", { role: "boss", ids: [previous] });
+	bridge({
+		on(name, handler) { handlers[name] = handler; },
+		registerCommand() {}, registerTool() {}, appendEntry,
+		getActiveTools: () => [], getAllTools: () => [], setActiveTools() {},
+		sendUserMessage(content) {
+			if (!rejected) throw new Error("simulated rejection");
+			inputs.push(JSON.stringify(content));
+		}
+	});
+	try {
+		await handlers.session_start({}, {
+			sessionManager: { getSessionId: () => "restored", getSessionFile: () => "", getEntries: () => entries },
+			ui: { notify(message) {
+				assert.match(message, /simulated rejection/);
+				rejected = true;
+			} }, isIdle: () => true
+		});
+		const remaining = () => JSON.parse(fs.readFileSync(spool)).entries.length;
+		for (let i = 0; i < 100 && (!rejected || remaining() > 1); i++) await sleep(20);
+		assert.equal(rejected, true);
+		assert.equal(remaining(), 1);
+		assert.equal(entries.length, 2);
+		// A new arrival triggers an immediate poll including the rejected item.
+		await fetch(base + "send", { method: "POST", body: JSON.stringify({ to: "boss", text: "trigger" }) });
+		for (let i = 0; i < 100 && remaining(); i++) await sleep(20);
+		assert.equal(remaining(), 0);
+		assert.equal(inputs.length, 1);
+		assert.match(inputs[0], /new work/);
+		assert.doesNotMatch(inputs[0], /already accepted/);
+		assert.equal(entries.at(-1).data.ids.length, 2);
+		assert.notEqual(entries.at(-1).data.ids[0], previous);
+		console.log("ok: bridge re-acks saved receipt and retries rejected work");
+	} finally {
+		handlers.session_shutdown();
+	}
+}

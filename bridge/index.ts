@@ -19,13 +19,14 @@ const PORT = Number(process.env.BOT_HUB_PORT || 8815);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HUB_DIR = path.dirname(HERE);
 const WORK = path.resolve(process.env.BOT_HUB_WORK || path.join(HUB_DIR, "work"));   // bot <name> works (and its session lives) in WORK/<name>
+const RECEIPT = "bot-bridge-receipt-v1";
 const ENTRY = "bot-bridge-role";
 const COMM = ["send_to_bot", "tell_user", "wait_reply", "ask_human"];
 const TEAM = ["create_bot", "update_bot", "remove_bot", "list_bots"];
 const OWN = [...COMM, ...TEAM, "run_gate"];
 
 type Img = { file: string; mime: string; name?: string };
-type Msg = { seq: number; from: string; fromLabel: string; text: string; images?: Img[]; ctl?: { op: string } };
+type Msg = { id?: string; seq: number; from: string; fromLabel: string; text: string; images?: Img[]; ctl?: { op: string } };
 type SkillFile = { name: string; description: string; location: string };
 type Def = { name: string; label?: string; model?: string; tools?: string[]; skills?: string[]; prompt: string; note?: string; skillFiles?: SkillFile[] };
 
@@ -53,6 +54,7 @@ function call(method: string, p: string, body?: unknown, timeoutMs = 5000, signa
 		const data = body === undefined ? undefined : JSON.stringify(body);
 		const req = http.request({ host: "127.0.0.1", port: PORT, path: p, method, timeout: timeoutMs,
 			headers: data ? { "content-type": "application/json", "content-length": Buffer.byteLength(data) } : {} }, (res) => {
+			res.on("error", () => resolve(null));
 			let s = ""; res.setEncoding("utf8"); res.on("data", (d) => (s += d));
 			res.on("end", () => { try { resolve(JSON.parse(s)); } catch { resolve(null); } });
 		});
@@ -133,20 +135,36 @@ export default function (pi: ExtensionAPI) {
 	const label = () => def?.label || (role === "boss" ? "监管" : role.toUpperCase());
 	function note(seq: number) { seen.add(seq); if (seq > maxSeen) maxSeen = seq; }
 
+	const receipts = new Set<string>();
+	function consumed(m: Msg) { return m.id ? receipts.has(m.id) : seen.has(m.seq); }
+	function ack(ids: string[]) {
+		if (ids.length) void call("POST", "/api/ack", { sid, ids });
+	}
+	function accept(messages: Msg[]) {
+		const ids = messages.flatMap(m => m.id ? [m.id] : []);
+		if (ids.length) pi.appendEntry(RECEIPT, { role, ids });
+		for (const id of ids) receipts.add(id);
+		for (const m of messages) note(m.seq);
+		ack(ids);
+	}
+
 	async function hello(ctx: ExtensionContext) {
-		const r = await call("POST", "/api/hello", { sid, role, name: ctx.sessionManager.getSessionName?.() || "", pid: process.pid,
+		const r = await call("POST", "/api/hello", { sid, role, ackV1: true, name: ctx.sessionManager.getSessionName?.() || "", pid: process.pid,
 			sessionFile: ctx.sessionManager.getSessionFile(), cwd: ctx.cwd });
 		if (r?.def) { def = r.def; defDirty = true; }
 		return !!r?.ok;
 	}
 
-	function inject(msgs: Msg[]) {
+	function inject(msgs: Msg[], steer = false) {
+		if (!on()) return;
+		msgs = msgs.filter(m => !consumed(m));
 		const ctx = ctxRef; if (!ctx || !msgs.length) return;
-		const text = asContent(msgs);
-		msgs.forEach((m) => note(m.seq));
 		try {
-			if (ctx.isIdle()) pi.sendUserMessage(text);
+			const text = asContent(msgs);
+			if (steer) pi.sendUserMessage(text, { deliverAs: "steer" });
+			else if (ctx.isIdle()) pi.sendUserMessage(text);
 			else pi.sendUserMessage(text, { deliverAs: "followUp" });
+			accept(msgs);
 		} catch (e) { ctx.ui.notify(`bot-bridge：消息没能送进会话：${(e as Error).message}`, "error"); }
 	}
 
@@ -159,12 +177,14 @@ export default function (pi: ExtensionAPI) {
 			if (r.rehello && ctxRef) { await hello(ctxRef); continue; }
 			const all: Msg[] = r.messages || [];
 			if (all.some((m) => m.ctl?.op === "def")) defDirty = true;
-			const fresh = all.filter((m) => !m.ctl && !seen.has(m.seq));
+			ack(all.flatMap(m => m.id && consumed(m) ? [m.id] : []));
+			const queued = new Set(pending.map(m => m.id ?? m.seq));
+			const fresh = all.filter(m => !m.ctl && !consumed(m) && !queued.has(m.id ?? m.seq));
 			if (!fresh.length) continue;
 			const fromUser = fresh.filter((m) => m.from === "user");
 			if (busy) {
 				// the person may steer a running bot; messages from bots wait until this run is over (or for wait_reply)
-				if (fromUser.length && ctxRef) { fromUser.forEach((m) => note(m.seq)); try { pi.sendUserMessage(asContent(fromUser), { deliverAs: "steer" }); } catch {} }
+				if (fromUser.length) inject(fromUser, true);
 				pending.push(...fresh.filter((m) => m.from !== "user"));
 			} else inject(fresh);
 		}
@@ -206,6 +226,11 @@ export default function (pi: ExtensionAPI) {
 	async function start(ctx: ExtensionContext) {
 		ctxRef = ctx; sid = ctx.sessionManager.getSessionId(); stopped = false;
 		if (!(await ensureHub())) { ctx.ui.notify("bot-bridge：bot-hub 起不来（端口 " + PORT + "）", "error"); return; }
+		receipts.clear();
+		for (const entry of ctx.sessionManager.getEntries() as any[]) {
+			if (entry.type === "custom" && entry.customType === RECEIPT && entry.data?.role === role)
+				for (const id of entry.data.ids) receipts.add(id);
+		}
 		const s = await call("GET", "/api/seq"); if (s && !maxSeen) maxSeen = s.seq; // older messages are history, not news
 		await hello(ctx);
 		defDirty = true; await refreshDef(ctx);
@@ -376,7 +401,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("agent_settled", () => {
 		busy = false;
 		report({ type: "state", state: "idle", detail: "" });
-		const left = pending.filter((m) => !seen.has(m.seq)); pending = [];
+		const left = pending.filter((m) => !consumed(m)); pending = [];
 		if (left.length) setTimeout(() => inject(left), 50);
 	});
 
@@ -412,14 +437,14 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	async function waitFor(signal: AbortSignal | undefined, minutes: number): Promise<Msg[] | null> {
-		const local = pending.filter((m) => !seen.has(m.seq)); pending = [];
-		if (local.length) { local.forEach((m) => note(m.seq)); return local; }
+		const local = pending.filter((m) => !consumed(m)); pending = [];
+		if (local.length) { accept(local); return local; }
 		report({ type: "state", state: "waiting", detail: "等回复" });
 		const r = await call("GET", `/api/wait?sid=${encodeURIComponent(sid)}&since=${maxSeen}&timeout=${Math.round(minutes * 60_000)}`, undefined, minutes * 60_000 + 10_000, signal);
 		report({ type: "state", state: "working" });
 		if (!r) return null;
-		const got: Msg[] = (r.replies || []).filter((m: any) => !seen.has(m.seq)).map((m: any) => ({ seq: m.seq, from: m.from, fromLabel: m.fromLabel, text: m.text, images: m.images }));
-		got.forEach((m) => note(m.seq));
+		const got: Msg[] = (r.replies || []).filter((m: any) => !consumed(m)).map((m: any) => ({ id: m.id, seq: m.seq, from: m.from, fromLabel: m.fromLabel, text: m.text, images: m.images }));
+		accept(got);
 		return got;
 	}
 

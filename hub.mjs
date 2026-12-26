@@ -10,6 +10,7 @@
 //   POST /api/ask              a bot asks the person               {sid, kind, title, body}
 //   POST /api/answer           the person answers                  {id, choice, note}
 //   GET  /api/state, /api/stream (SSE), /  the page
+import { randomUUID } from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -214,13 +215,29 @@ function progressView() { const out = {}; for (const m of Object.keys(CFG.module
 function pushProgress() { push("progress", progressView()); }
 
 // ---------- delivery ----------
-// Keep the queue until a live poll takes it. Multiple polls must not share a batch.
+// v1 clients retain their messages until ack. A quiet poll retries outstanding deliveries.
+const offered = new WeakSet();
 function takeInbox(sid) {
 	const messages = inbox.get(sid) || [];
+	if (bots.get(sid)?.ackV1) {
+		const retained = messages.filter(m => !m.ctl);
+		for (const m of retained) offered.add(m);
+		inbox.set(sid, retained);
+		return messages;
+	}
 	const ids = new Set(messages.filter(m => !m.ctl).map(m => m.seq));
 	if (ids.size) snapshot(pending.filter(entry => !ids.has(entry.msg.seq)));
 	inbox.delete(sid);
 	return messages;
+}
+function acknowledge(sid, ids) {
+	const q = inbox.get(sid) || [];
+	const accepted = new Set(q.filter(m => offered.has(m) && ids.has(m.id)).map(m => m.id));
+	if (accepted.size) {
+		snapshot(pending.filter(e => !accepted.has(e.msg.id)));
+		inbox.set(sid, q.filter(m => !accepted.has(m.id)));
+	}
+	return accepted.size;
 }
 function deliver(sid, msg) {
 	const q = inbox.get(sid) || []; q.push(msg); inbox.set(sid, q);
@@ -253,9 +270,15 @@ function snapshot(entries) {
 	pending = entries;
 }
 function hold(role, msg) {
+	offered.delete(msg);
 	const q = held.get(role) || [];
 	q.push(msg);
 	held.set(role, q);
+}
+// Upgrade pre-ack snapshots once, before offering any migrated message.
+if (pending.some(e => !e.msg.id)) {
+	for (const { msg } of pending) msg.id ||= randomUUID();
+	snapshot(pending);
 }
 for (const { role, msg } of pending) hold(role, msg);
 
@@ -274,10 +297,10 @@ function send(from, to, text, extra = {}, images = []) {
 	const target = candidate && now() - candidate.lastSeen < 30_000 ? candidate : null;
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
 	const defined = !target && readDef(DEFS, to);
-	const item = addFeed({ kind: "msg", from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
-	const msg = { seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
+	const item = addFeed({ kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
+	const msg = { id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
-	if (defined || (target && !target.waiting)) snapshot([...pending, { role: to, msg }]);
+	if (defined || (target && (!target.waiting || target.ackV1))) snapshot([...pending, { role: to, msg }]);
 	if (!target && defined) {
 		hold(to, msg);
 		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
@@ -286,6 +309,13 @@ function send(from, to, text, extra = {}, images = []) {
 	}
 	if (!target) { addFeed({ kind: "note", text: `没有叫 ${to} 的 bot`, tags: [fromBot.role] }); return { ok: false, error: `no bot named ${to}` }; }
 	if (!target.waiting) deliver(target.sid, msg);
+	else if (target.ackV1) {
+		// wait_reply has priority over a concurrent poll. Keep a retry copy.
+		const q = inbox.get(target.sid) || [];
+		q.push(msg);
+		inbox.set(target.sid, q);
+		offered.add(msg);
+	}
 	wakeWaiters(target.role, item);
 	return { ok: true, seq: item.seq, delivered: !target.waiting };
 }
@@ -444,6 +474,9 @@ const server = http.createServer(async (req, res) => {
 			for (const other of bots.values()) {
 				if (other.role === fresh.role && now() - other.lastSeen >= 30_000) releaseInbox(other);
 			}
+			if (old.role && old.role !== fresh.role) releaseInbox(old);
+			fresh.ackV1 = b.ackV1 === true;
+			for (const msg of inbox.get(b.sid) || []) offered.delete(msg);
 			bots.set(b.sid, fresh);
 			if (fresh.role && fresh.sessionFile) { const m = members[fresh.role] ||= {}; m.sessionFile = fresh.sessionFile; m.opening = false; persist(); }
 			const h = held.get(fresh.role); if (h?.length) { held.delete(fresh.role); for (const m of h) deliver(b.sid, m); }
@@ -468,14 +501,19 @@ const server = http.createServer(async (req, res) => {
 			else if (ev.type === "user") addFeed({ kind: "msg", from: "user", fromLabel: "你", via: "pi", to: b.role, toLabel: roleLabel(b), text: ev.text });
 			return json(res, 200, { ok: true });
 		}
+		if (u.pathname === "/api/ack" && req.method === "POST") {
+			const { sid, ids } = await body(req);
+			if (!bots.get(sid)?.ackV1 || !Array.isArray(ids)) return json(res, 400, { ok: false });
+			return json(res, 200, { ok: true, removed: acknowledge(sid, new Set(ids)) });
+		}
 		if (u.pathname === "/api/poll") {
 			const sid = u.searchParams.get("sid"); const b = bots.get(sid);
 			if (!b) return json(res, 200, { rehello: true, messages: [] });
 			b.lastSeen = now();
 			const q = inbox.get(sid) || [];
-			if (q.length) return json(res, 200, { messages: takeInbox(sid) });
+			if (q.some(m => !offered.has(m))) return json(res, 200, { messages: takeInbox(sid) });
 			const wait = Math.min(25_000, Number(u.searchParams.get("wait") || 20_000));
-			res._t = setTimeout(() => { const ps = pollers.get(sid) || []; pollers.set(sid, ps.filter(r => r !== res)); json(res, 200, { messages: [] }); }, wait);
+			res._t = setTimeout(() => { const ps = pollers.get(sid) || []; pollers.set(sid, ps.filter(r => r !== res)); json(res, 200, { messages: b.ackV1 ? takeInbox(sid) : [] }); }, wait);
 			const ps = pollers.get(sid) || []; ps.push(res); pollers.set(sid, ps);
 			res.on("close", () => {
 				clearTimeout(res._t);
@@ -497,7 +535,11 @@ const server = http.createServer(async (req, res) => {
 			const since = Number(u.searchParams.get("since") || 0);
 			const timeout = Math.min(30 * 60_000, Number(u.searchParams.get("timeout") || 600_000));
 			const got = feed.filter(f => f.kind === "msg" && f.to === b.role && f.seq > since).map(withFiles);
-			if (got.length) return json(res, 200, { replies: got });
+			if (got.length) {
+				const ids = new Set(got.map(m => m.id));
+				for (const m of inbox.get(sid) || []) if (m.id && ids.has(m.id)) offered.add(m);
+				return json(res, 200, { replies: got });
+			}
 			b.waiting = true; pushBots();
 			const w = { sid, since, res, timer: setTimeout(() => { const i = waiters.indexOf(w); if (i >= 0) waiters.splice(i, 1); b.waiting = false; json(res, 200, { replies: [], timeout: true }); }, timeout) };
 			const done = () => { b.waiting = false; pushBots(); };
