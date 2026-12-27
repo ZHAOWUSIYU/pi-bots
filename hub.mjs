@@ -367,10 +367,15 @@ function growthSummary(role){
 	if(!growth)return {enabled:false,reason:growthError,reflection:reflectionInfo(role)};
 	const r=growth.owner({action:"list",role});
 	if(!r.ok)return {enabled:false,reason:r.error};
-	const c=r.candidates||[],skills=r.skills||[];
-	return {enabled:true,ownerMutation: growthOwnerToken.length>=32,grants:r.grants?.length||0,candidates:c.length,validated:c.filter(x=>["validated","approved"].includes(x.status)).length,
+	const c=r.candidates||[],skills=r.skills||[],grants=r.grants||[];
+	const valid=grants.filter(g=>growth.reflectionSources(role,[g.id],g.projectId).ok);
+	const themes=growth.owner({action:"listThemes",role}).themes||[];
+	return {enabled:true,ownerMutation: growthOwnerToken.length>=32,grants:grants.length,candidates:c.length,validated:c.filter(x=>["validated","approved"].includes(x.status)).length,
 		published:skills.filter(x=>x.activeVersion>0).length,updatedAt:Math.max(0,...c.map(x=>x.updatedAt||0))||null,
-		themes:(growth.owner({action:"listThemes",role}).themes||[]).length,reflection:reflectionInfo(role)};
+		themes:themes.length,reflection:reflectionInfo(role),
+		experience:{verified:valid.length,needsReview:grants.length-valid.length,private:valid.filter(g=>!g.projectId).length,project:valid.filter(g=>g.projectId).length,
+			themeCount:themes.length,freshThemes:themes.filter(t=>t.fresh).length,recentThemes:themes.slice().sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,3).map(t=>({title:t.fresh?t.title:"来源待复核的旧主题",updatedAt:t.updatedAt,fresh:t.fresh,sourceCount:t.sources.length})),
+			updatedAt:Math.max(0,...grants.map(g=>g.grantedAt||0),...themes.map(t=>t.updatedAt||0))||null}};
 }
 seq = Math.max(seq, saved.seq);
 function snapshot(entries, nextTasks = tasks, nextReceipts = receipts) {

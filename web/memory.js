@@ -21,6 +21,9 @@
     $('memoryTitle').textContent=entryTab==='lesson'?'工作经验':'私人记忆';
     $('memoryFace').innerHTML=face(getBot(role),29);$('memoryOwner').textContent=name(role);$('memoryError').textContent='';
     $('memoryTabs').hidden=true;
+    let summary=$('experienceSummary');
+    if(!summary){summary=document.createElement('div');summary.id='experienceSummary';summary.className='experienceSummary';modal.insertBefore(summary,$('memoryRows'));}
+    summary.hidden=entryTab!=='lesson';
     paint();list.innerHTML='<div class="m-empty">正在读取…</div>';load();
   }
   function openMemory(target,start='memory'){
@@ -49,6 +52,7 @@
     $('memoryFind').hidden = profile || !searchOpen;
     document.querySelector('#memory [data-mem=add]').hidden = profile;
     const profileBtn = document.querySelector('#memory [data-mem=profile]');
+    profileBtn.hidden=entryTab==='lesson';
     profileBtn.textContent = profile ? '返回记忆' : '共享称呼和时区';
     $('memoryHint').textContent = profile ? '只有称呼和时区跨 Bot 共享' : `只对 ${name(role)} 生效`;
     const err = $('memoryError'); if (!profile) err.textContent = '';

@@ -495,3 +495,9 @@ main .msg.bot[data-stream-preview]{background:var(--bot-pale)}
 #config.management .reflectPrimary{background:var(--bot-accent);color:white}
 #config.management #reflect-grants{max-height:230px;overflow:auto;scrollbar-width:thin}
 #config.management #reflect-message:empty{display:none}
+
+#memory .experienceSummary{flex:none;margin:4px 28px 10px;padding:9px 12px;border:1px solid var(--bot-tint);background:var(--bot-pale);border-radius:10px}
+.expSummaryTitle{font-size:12px;font-weight:650;color:var(--bot-accent);margin-bottom:7px}
+.expSummaryStats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+.expSummaryStats b{display:block;font-size:18px;color:var(--bot-accent);line-height:1.2}.expSummaryStats small{font-size:11px}
+#memory .experienceSummary .readHint{margin:5px 0 0}

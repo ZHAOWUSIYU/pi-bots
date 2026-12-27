@@ -24,7 +24,7 @@ Owner sets explicit role L0–L4 via `/api/team` autonomy-set, autonomy-pause, a
 - Node tests: `node test/{bot-memory,restart,team,client-request,recovery}.mjs` (run separately), `node --test test/autonomy.test.mjs`.
 - Real legacy parser tests: `MEMORY_RAG_SYSTEM=/path/to/original/memory-rag/system node --test test/super-growth.mjs`.
 - True Pi RPC + scripted local model/embedding test: `MEMORY_RAG_SYSTEM=... PI_BIN=... CHROMIUM_BIN=... node test/pi-runtime.mjs --workflow`. It exercises actual Pi tool dispatch/write/read, Hub crash, new session, no rewrite, browser approval and history. No real provider credential or model inference is claimed.
-- Browser tests using the real UI, synthetic fixture: all seven categories, private memory/experience isolation, saved edits, attachments, rich Markdown/Mermaid; dropped response after accepted, reload/retry same ID and preserve another Bot's draft.
+- Browser tests using the real UI, synthetic fixture: all six daily categories, explicit retained memory command and experience isolation, saved edits, attachments, rich Markdown/Mermaid; dropped response after accepted, reload/retry same ID and preserve another Bot's draft.
 
 
 ## Latency / streaming
@@ -33,3 +33,5 @@ Pi public extension event message_update (assistant text_delta) emits cumulative
 One measured native Pi RPC + local scripted-provider run (`--stream-metrics --workflow`, provider deliberately delayed final chunk 300ms): Hub API acceptance **3ms**, Pi working SSE **34ms**, first actual Pi text_delta SSE **104ms**, final SSE **404ms** measured from browser-equivalent request start on the same machine. Model/connection/cold wake costs vary. This is one local smoke measurement not a statistical benchmark or real external provider inference. `test/outbox-browser.cjs` runs actual browser lost-response, refresh, separate draft, role-specific partial and final replacement.
 
 Self-reflection regression: `MEMORY_RAG_SYSTEM=... node test/reflection-guard.mjs` (actual Hub authorization, multi-source freshness, replay and rollback); `MEMORY_RAG_SYSTEM=... PI_BIN=... CHROMIUM_BIN=... node test/reflection-runtime.mjs --browser` (real Chromium → native Pi → local scripted model, both immediate and future scheduled no-change run).
+
+The daily inspector/management nav now has six sections: Overview, Experience, Reflection, Skills, Tools, MCP. Raw private memory is not a daily page; explicit chat command 查看记忆 retains the original owner memory manager, data/API and automatic recall. Experience displays separately local work notes, currently valid Dream grants and grants requiring review, non-project/project scopes and recent linked procedural themes; ungranted Dream total/pending is unknown, not fabricated.

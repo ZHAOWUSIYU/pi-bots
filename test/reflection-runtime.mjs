@@ -22,7 +22,7 @@ for(const [id,title,body] of [["verify-a","Review source","Compare acceptance cr
 }
 fs.writeFileSync(path.join(root,"config.json"),'{"modules":{}}');
 const tokens={owner:randomUUID()+randomUUID(),seed:randomUUID()+randomUUID()};
-let hub,pi,browser,base,grants=[],turn=0,jobId,revision,providerError,mode="initial";
+let hub,pi,browser,page,base,grants=[],turn=0,jobId,revision,providerError,mode="initial";
 async function stop(p){if(p?.pid&&p.exitCode===null&&!p.signalCode){const e=once(p,"exit");p.kill("SIGKILL");await e;}}
 async function api(route,body,auth){return (await fetch(base+route,{signal:AbortSignal.timeout(4000),...(body&&{method:"POST",headers:auth?{"x-pi-bots-owner-token":auth}:{},body:JSON.stringify(body)})})).json();}
 const ok=r=>{assert.equal(r.ok,true,r.error||r.reason);return r;},owner=b=>api("growth",b,tokens.owner);
@@ -78,14 +78,14 @@ try{
  if(process.argv.includes("--browser")){
   const {chromium}=createRequire(import.meta.url)("playwright");
   browser=await chromium.launch({executablePath:process.env.CHROMIUM_BIN||undefined});
-  const page=await browser.newPage({viewport:{width:1440,height:900}});
+  page=await browser.newPage({viewport:{width:1440,height:900}});
   const errors=[];page.on("pageerror",e=>errors.push(e.message));
   await page.goto(base.replace(/api\/$/,""));
   await page.waitForSelector('#contacts [data-role="boss"]');
   await page.click('#work [data-act="inspector"][data-arg="reflection"]');
   await page.waitForSelector('#work :text("已支持 · 尚未安排")');
   await page.click('#work [data-act="inspector-edit"]');
-  await page.waitForSelector("#config[open] #reflect-token");await page.fill("#reflect-token",tokens.owner);
+  await page.waitForSelector("#config[open] #reflect-token");assert.equal(await page.locator("#sections [data-config-tab]").count(),6);assert.equal(await page.locator("#sections [data-config-tab=memory]").count(),0);await page.fill("#reflect-token",tokens.owner);
   await page.click('[data-reflection-action="eligible"]');
   for(const id of grants)await page.check('#reflect-grants input[value="'+id+'"]');
   await page.click('[data-reflection-action="run"]');
@@ -100,6 +100,17 @@ try{
  assert.equal(job.reflectionResult.candidates.length,1);assert.equal(job.reflectionResult.themes.length,1);
  const g=ok(await owner({action:"list",role:"boss"}));assert.equal(g.candidates.length,1);assert.equal(g.candidates[0].status,"proposed");assert.equal(g.candidates[0].supplementalSources.length,1);assert.equal(g.skills.length,0);
  const themes=ok(await owner({action:"listThemes",role:"boss"}));assert.equal(themes.themes[0].sources.length,2);
+ if(page){
+  await page.click('#config [data-config="close"]');await page.click('#work [data-act="inspector"][data-arg="lesson"]');
+  await page.locator('#work').filter({hasText:"Verification"}).waitFor();
+  assert.match(await page.locator('#work').innerText(),/已核证\s*2 条/);
+  assert.equal(await page.locator('#work [data-act=inspector]').count(),6);
+  if(process.env.REFLECTION_SCREEN_DIR)await page.screenshot({path:path.join(process.env.REFLECTION_SCREEN_DIR,"experience.png")});
+  await page.click('#work [data-act="inspector-edit"]');await page.waitForSelector('#experienceSummary:not([hidden])');
+  assert.match(await page.locator("#experienceSummary").innerText(),/Verification/);
+  if(process.env.REFLECTION_SCREEN_DIR)await page.screenshot({path:path.join(process.env.REFLECTION_SCREEN_DIR,"experience-manager.png")});
+  await page.click('#config [data-config="close"]');
+ }
  assert(!JSON.stringify(await api("state")).includes("Compare acceptance criteria with the original source."));
  ok(await api("tasks",{action:"accept",id:job.id,revision:job.revision}));
  const oldId=jobId;mode="nochange";turn=0;

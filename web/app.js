@@ -345,7 +345,7 @@ function renderStream(forceStick = false) {
 }
 
 /* ---------- personal space ---------- */
-const INSPECTOR_TABS = {overview:'概览',memory:'记忆',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
+const INSPECTOR_TABS = {overview:'概览',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
 const taskState={queued:'已派发',received:'已接收',running:'执行中',blocked:'受阻',review:'待验收',done:'已验收'};
 function inspectorSection(role,tab=inspectorTab) { return inspectors.get(role+':'+tab); }
 function panelText(text) { return '<p class="inspectorText">'+esc(text||'未配置')+'</p>'; }
@@ -381,21 +381,22 @@ function renderSide(){
     content='<div class="identity"><span class="portrait '+(!b.alive?'offline':b.state!=='idle'?'working':'')+'">'+face(b,58)+'</span><h2>'+esc(b.label||name(role))+'</h2><p>'+esc(b.note||'个人助理')+'</p><span class="statePill">'+esc(statusText(b))+'</span></div>'+
       section('大脑',status('当前模型',model,b.alive&&b.runtimeModel?'':'运行未确认'))+
       section('角色',status('稳定 ID',role)+status('职责',b.note||'未配置')+'<div class="rulePreview"><small>行为准则</small><p>'+esc(shortSummary(d?.prompt||'正在读取角色定义…',130))+'</p></div>')+
-      '<div class="readStats">'+stat('私人记忆',counts?.memory)+stat('工作经验',counts?.lesson)+stat('例行任务',routines.length)+'</div>'+
+      '<div class="readStats">'+stat('工作经验',counts?.lesson)+stat('核证授权',d?.growth?.experience?.verified)+stat('例行任务',routines.length)+'</div>'+
       section('当前目标','<p class="readText">'+esc(shortSummary(b.goal||'尚未设置长期目标',110))+'</p>')+
       section('当前工作',status('未完成任务',active.length)+status('待你决定',pending.length)+(active.length?'<p class="readText">'+esc(shortSummary(active[0].goal,85))+'</p>':''));
-  }else if(inspectorTab==='memory'||inspectorTab==='lesson'){
-    const lesson=inspectorTab==='lesson', title=lesson?'经验':'记忆';
-    content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(counts?.[inspectorTab]??'—')+'</strong><span>条私人'+title+'</span><p>最近更新 · '+esc(date(inspectorTab))+'</p></div>'+
-      section('Bot 私有',status('范围','仅 '+name(role))+status('数据状态',counts?.[inspectorTab]===undefined?'读取中':counts[inspectorTab]?'已保存':'暂无记录')+
-      '<p class="readText">'+(lesson?'经过确认的工作经验，按 Bot ID 隔离。':'个人偏好、规则与长期记忆，按 Bot ID 隔离。')+'</p>')+
-      section('项目授权共享',status('共享'+title,'尚未启用')+status('项目归属',projects.length?projects.length+' 个':'暂无')+
-      '<p class="readText">只有明确授权的记录可共享；加入项目不自动共享私人'+title+'。</p>')+
-      section('全体 Bot 共享',status('已支持','称呼、时区')+'<p class="readText">仅限明确确认的共享资料，不含私人'+title+'。</p>');
+  }else if(inspectorTab==='lesson'){
+    const g=d?.growth,x=g?.experience;
+    content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(counts?.lesson??'—')+'</strong><span>条本 Bot 工作经验</span><p>最近更新 · '+esc(date('lesson'))+'</p></div>'+
+      section('Bot 私有工作经验',status('范围','仅 '+name(role))+'<p class="readText">个人添加的工作方法和经验按 Bot 隔离，不等于 Dream 已核证记录。</p>')+
+      section('原 Memory RAG 授权',status('已核证',x?x.verified+' 条':'—')+status('授权待复核',x?x.needsReview+' 条':'—')+status('Bot 专属（非项目）',x?x.private+' 条':'—')+status('项目授权',x?x.project+' 条':'—')+
+      '<p class="readText">'+esc(x?'只统计当前 Bot 已明确授权的 Dream 经验，未授权库内待核证总数未知。':g?.reason||'尚未读取 Dream 授权数据。')+'</p>')+
+      section('流程主题',status('已核证来源主题',x?x.freshThemes+' / '+x.themeCount:'—')+
+        (x?.recentThemes?.length?x.recentThemes.map(t=>status(t.title,t.sourceCount+' 条来源 · '+new Date(t.updatedAt).toLocaleDateString('zh-CN'))).join(''):'<p class="readText">暂无反思生成的流程主题。</p>')+
+        status('最近授权/主题更新',x?.updatedAt?new Date(x.updatedAt).toLocaleDateString('zh-CN'):'暂无'));
   }else if(inspectorTab==='reflection'){
     const g=d?.growth;
     content=section('反思状态',status('自动复盘',reflectionState(g))+status('最近运行',reflectionRecent(g))+status('复盘范围','本 Bot · Owner 授权经验')+status('原 Memory RAG',g?.enabled?'已接入':g?.reason||'尚未配置'))+
-      section('证据与主题',status('私人记忆',counts?.memory)+status('私人经验',counts?.lesson)+status('授权证据',g?.enabled?g.grants+' 条':'尚未启用')+status('流程主题',g?.enabled?g.themes+' 条':'未启用'))+
+      section('证据与主题',status('私人经验',counts?.lesson)+status('授权证据',g?.enabled?g.grants+' 条':'尚未启用')+status('流程主题',g?.enabled?g.themes+' 条':'未启用'))+
       section('成长进度','<ol class="reflectionSteps">'+[['经验→候选 Skill',g?.enabled?g.candidates+' 条候选':'尚无候选记录'],['验证与审核',g?.enabled?g.validated+' 条验证':'尚无验证记录'],['激活与版本',g?.enabled?g.published+' 个发布版本':'尚无发布记录']].map(([k,v])=>'<li>'+esc(k)+'<small>'+esc(v)+'</small></li>').join('')+'</ol>')+
       '<p class="readHint">Dream 整理原经验；本 Bot 自己判断流程主题及候选，独立验证后由 Owner 批准。</p>';
   }else if(inspectorTab==='skills'){
@@ -432,6 +433,7 @@ async function loadMemoryCount(role){
   }catch(e){if(inspectorEpoch.get(key)!==epoch)return;inspectors.set(key,{error:e.message||'读取失败'});}
   if(role===currentRole)renderSide();
   if(ED?.role===role&&ED.tab==='reflection'&&$('reflection-live'))$('reflection-live').innerHTML=reflectionStatusHTML(inspectorSection(role,'overview')?.growth);
+  if(ED?.role===role&&ED.tab==='lesson')paintExperienceSummary(role);
 }
 
 /* ---------- create ---------- */
@@ -459,10 +461,10 @@ function uniqueBotName(label) {
 }
 
 /* ---------- edit ---------- */
-const EDIT_TABS={overview:'概览',memory:'记忆',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
+const EDIT_TABS={overview:'概览',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
 let configGeneration=0;
 async function openConfig(start='overview',nameOverride=''){
-  const role=nameOverride||currentRole,tab=EDIT_TABS[start]?start:'overview';
+  const role=nameOverride||currentRole,tab=start==='memory'||EDIT_TABS[start]?start:'overview';
   if(!role)return;
   if($('config').open&&ED?.role===role){if(ED.saving)return;collectConfig();ED.tab=tab;paintConfig();return;}
   const epoch=++configGeneration;
@@ -472,7 +474,7 @@ async function openConfig(start='overview',nameOverride=''){
   window.unmountBotMemory?.();if($('config').open)$('config').close();
   const def=defRes.def,b=getBot(role)||{};
   CAT=cat||{tools:[],skills:[],models:[]};
-  ED={role,label:def.label||name(role),note:def.note||'',goal:def.goal||'',model:def.model||'',prompt:def.prompt||'',color:safeBotColor(def.color||b.color||COLORS[0]),shape:/^[0-4]$/.test(String(def.shape??''))?Number(def.shape):shapeOf(b),tools:Array.isArray(def.tools)?[...def.tools]:null,skills:Array.isArray(def.skills)?[...def.skills]:null,tab,saving:false};
+  ED={role,label:def.label||name(role),note:def.note||'',goal:def.goal||'',model:def.model||'',prompt:def.prompt||'',color:safeBotColor(def.color||b.color),shape:/^[0-4]$/.test(String(def.shape??''))?Number(def.shape):shapeOf(b),tools:Array.isArray(def.tools)?[...def.tools]:null,skills:Array.isArray(def.skills)?[...def.skills]:null,tab,saving:false};
   $('config').classList.remove('contextEdit');$('config').classList.add('management');
   $('config').innerHTML='<div id="botform"><header><b>'+esc(name(role))+' · 管理 Bot</b><button type="button" class="push iconBtn" data-config="close" aria-label="关闭">'+ic('close',18)+'</button></header>'+
     '<div id="columns"><nav id="sections" aria-label="管理分类"></nav><section id="configarea"></section></div><footer><small id="configStatus">保存后从下一轮开始生效</small><span class="push"></span><button type="button" id="configRemove" class="removeBtn" data-config="remove">删除</button><button type="button" data-config="close">关闭</button><button type="button" id="configSave" data-config="save" class="black">保存修改</button></footer></div>';
@@ -480,6 +482,14 @@ async function openConfig(start='overview',nameOverride=''){
   paintConfig();$('config').showModal();
 }
 $('config').addEventListener('close',()=>{window.unmountBotMemory?.();ED=null;configGeneration++;});
+function paintExperienceSummary(role){
+  const el=$('experienceSummary');if(!el||el.hidden)return;
+  const d=inspectorSection(role,'overview'),x=d?.growth?.experience;
+  el.innerHTML='<div class="expSummaryTitle">Dream 授权经验与流程主题</div>'+
+    '<div class="expSummaryStats">'+[['已核证',x?.verified],['待复核',x?.needsReview],['项目授权',x?.project],['流程主题',x?.themeCount]].map(([k,v])=>'<div><b>'+esc(v??'—')+'</b><small>'+k+'</small></div>').join('')+'</div>'+
+    (x?.recentThemes?.length?'<p class="readHint">'+x.recentThemes.map(t=>esc(t.title)+'（'+t.sourceCount+' 条来源）').join(' · ')+'</p>':'')+
+    '<p class="readHint">'+esc(x?'未授权的 Dream 库总数未知；下方仅管理本 Bot 的工作经验。':d?.growth?.reason||'尚未配置原 Memory RAG；下方为本 Bot 工作经验。')+'</p>';
+}
 function reflectionState(g){
   if(!g?.enabled)return '未接入';
   if(!g.ownerMutation)return '待配置 Owner 授权';
@@ -543,7 +553,7 @@ function paintConfig() {
   $('configarea').classList.remove('memoryEmbedded');
   const configTab=['overview','skills','tools','mcp'].includes(e.tab);
   $('configSave').hidden=!configTab;$('configRemove').hidden=e.tab!=='overview';
-  $('configStatus').textContent=configTab?'保存后从下一轮开始生效':e.tab==='reflection'?'未接入的反思能力不可操作':'私人记录单独保存';
+  $('configStatus').textContent=configTab?'保存后从下一轮开始生效':e.tab==='reflection'?'反思需要 Owner 明确授权':'私人记录单独保存';
   $('sections').innerHTML = `<div id="mini">${face({ color: e.color, shape: e.shape }, 37)}<div class="cut"><b>${esc(e.label || name(e.role))}</b><small class="cut">${esc(e.note || '个人助理')}</small></div></div>` +
     Object.entries(EDIT_TABS).map(([k, label]) => `<button type="button" class="nav ${e.tab === k ? 'active' : ''}" data-config-tab="${k}">${ic(({overview:'person',memory:'brain',lesson:'page',reflection:'history',skills:'skills',tools:'tools',mcp:'model'})[k],17)}${label}</button>`).join('');
   const head = (a, b) => `<h2>${a}</h2><p class="desc">${b}</p>`;
@@ -553,7 +563,7 @@ function paintConfig() {
   };
   let html = '';
   if(e.tab==='memory'||e.tab==='lesson'){
-    $('configarea').innerHTML='';$('configarea').classList.add('memoryEmbedded');window.mountBotMemory?.(e.role,e.tab,$('configarea'));return;
+    $('configarea').innerHTML='';$('configarea').classList.add('memoryEmbedded');window.mountBotMemory?.(e.role,e.tab,$('configarea'));if(e.tab==='lesson')paintExperienceSummary(e.role);return;
   }else if(e.tab==='reflection'){html=reflectionSettings(e.role);
   }else if(e.tab==='overview'){
     const models=[...new Set([...(CAT.models||[]),...(e.model?[e.model]:[])])];
