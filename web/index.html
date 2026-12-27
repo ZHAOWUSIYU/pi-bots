@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,102 +7,101 @@
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="/web/vendor/hl-github.min.css">
 <link rel="stylesheet" href="/web/style.css">
+<link rel="stylesheet" href="/web/memory.css">
 </head>
 <body>
-<header>
-  <h1>Pi Bots</h1><span class="live" id="live"><i></i>实时</span>
-  <div class="ctrl"><button id="bTasks">任务</button><button id="bInbox" class="zero" title="快捷键 I">收件箱<span class="badge" id="badge">0</span></button></div>
-</header>
-<dialog id="tasks" aria-labelledby="taskHeading">
-  <button id="closeTasks" aria-label="关闭">✕</button>
-  <h3 id="taskHeading">任务</h3>
-  <form id="taskForm">
-    <select id="taskProject" name="projectId" aria-label="所属项目"></select>
-    <select id="taskRole" name="role" required aria-label="负责的 Bot"></select>
-    <input name="goal" aria-label="目标" required maxlength="4000" placeholder="要完成什么？">
-    <input name="criteria" aria-label="验收标准" required maxlength="4000" placeholder="怎样确认完成？">
-    <button id="createTask">创建并派发</button>
-  </form>
-  <div id="taskError" role="alert"></div>
-  <div id="taskList"></div>
-</dialog>
-<nav id="views"><button data-page="home">工作台</button><button data-page="chat">团队动态</button><button data-page="projects">项目</button><button data-page="auto">自动任务</button></nav>
-<div id="desk">
- <div id="home">
-  <div class="hero"><div><small>PI BOTS　/　TEAM</small><h3>我的团队</h3><span id="summary"></span></div><button data-new>＋ 派发任务</button></div>
-  <div class="columns"><div>
-   <div class="panel"><h3>需要你决定</h3><div id="attention"></div></div>
-   <div class="panel"><h3>进行中的任务</h3><div id="working"></div></div>
-   <div class="panel"><h3>最近交付</h3><div id="outcomes"></div></div>
-  </div><div>
-   <div class="panel"><h3>成员 <button data-page="chat">管理团队 →</button></h3><div id="roster"></div></div>
-   <div class="panel"><h3>项目 <button data-page="projects">进入项目 →</button></h3><div id="projectLinks"></div></div>
-  </div></div>
- </div>
- <div id="projects" hidden>
-  <div class="columns">
-   <div class="panel">
-    <select id="room" aria-label="当前项目"></select>
-    <div id="roomBody" hidden>
-     <p id="brief"></p><button data-new>＋ 项目任务</button>
-     <div id="roomTasks"></div><h3>讨论</h3><div id="messages"></div>
-     <form id="discuss"><button type="button" id="replying" hidden></button>
-      <textarea name="text" placeholder="分享进展，或指定一位成员参与讨论" required maxlength="4000"></textarea>
-      <select name="target" id="target" aria-label="通知成员"></select><button>发布</button>
-     </form>
+<div class="app" id="app">
+  <aside>
+    <header><b>Pi Bots</b><button id="newBtn" class="push" title="新建 Bot" aria-label="新建 Bot"></button></header>
+    <label id="find"><span id="findIcon"></span><input id="query" type="search" placeholder="搜索" aria-label="搜索会话" autocomplete="off"></label>
+    <div id="contacts"></div>
+    <footer>
+      <button id="spaceBtn" class="me" title="任务、收件箱、项目与自动任务"><i>Z</i><span>我的空间</span><small id="spaceBadge" class="push" hidden></small></button>
+      <small id="liveStatus" class="push">本地</small>
+    </footer>
+  </aside>
+  <main>
+    <header>
+      <button id="name" data-act="panel" title="打开或收起个人空间"></button>
+      <button id="openPanel" class="push" data-act="panel" title="打开个人空间" aria-label="打开个人空间"></button>
+    </header>
+    <div id="messages"><div id="stream"></div></div>
+    <div id="composer">
+      <div id="memoryNotice" class="notice" role="status" hidden></div>
+      <div id="attach" class="att"></div>
+      <div id="bar">
+        <button id="attachBtn" title="添加图片" aria-label="添加图片"></button>
+        <textarea id="text" rows="1" maxlength="4000" aria-label="发送消息" placeholder="发一条消息"></textarea>
+        <button id="sendBtn" class="send" title="发送" aria-label="发送"></button>
+      </div>
     </div>
-   </div>
-   <div class="panel"><h3>新建项目</h3><form id="makeRoom">
-    <input required name="name" maxlength="80" placeholder="项目名称">
-    <textarea name="brief" required maxlength="4000" placeholder="目标、范围、工作目录与约束"></textarea>
-    <div id="members"></div><button>创建项目</button>
-   </form></div>
-  </div>
- </div>
- <div id="auto" hidden>
-  <div class="columns"><div class="panel"><h3>自动任务</h3><div id="rules"></div></div>
-   <div class="panel"><h3>添加规则</h3>
-    <form id="schedule">
-     <select name="projectId" id="autoProject" aria-label="项目"></select><select name="role" id="autoRole" aria-label="执行成员" required></select>
-     <textarea name="goal" required maxlength="4000" placeholder="要执行的任务"></textarea>
-     <input name="criteria" required maxlength="4000" placeholder="验收标准">
-     <select name="after" id="after" aria-label="触发条件"></select>
-     <label>最早执行时间（本地）<input type="datetime-local" name="start" required></label>
-     <div id="frequency"><label>间隔分钟（0 为单次）<input name="minutes" type="number" min="0" max="525600" value="0" required></label>
-     <label>最多执行次数<input name="limit" type="number" min="1" max="100" value="1" required></label></div>
-     <small>Hub 运行期间生效。上一轮验收后才会派发下一轮。暂停或移除规则不会中断已派发任务。</small>
-     <button>保存并启用</button>
-    </form>
-   </div>
-  </div>
- </div>
+  </main>
+  <section id="work" hidden></section>
 </div>
-<main hidden>
-  <section><h2><span>Bots</span><button class="add" id="bAdd" title="添加一个 bot">+ 添加</button></h2><div class="scroll" id="bots"></div></section>
-  <section class="feedsec">
-    <h2><span>动态</span><span class="tabs" id="tabs"></span></h2>
-    <div class="scroll" id="feed"></div>
-    <div class="att" id="sayAtt"></div>
-    <div class="say"><span class="to" id="toWrap"><select id="sayTo"></select></span>
-      <button id="sayPick" class="pick" type="button" title="加图片（也可以直接粘贴或拖进来）">图片</button><input type="file" id="sayFile" accept="image/*" multiple hidden>
-      <input id="sayIn" placeholder="输入消息，Enter 发送；可粘贴图片"><button id="sayBtn">发送</button></div>
-  </section>
-  <section><h2><span>计划进度</span><span class="tiny" id="ltot"></span></h2><div class="scroll" id="ledger"></div></section>
-</main>
+
+<dialog id="createDialog" class="createDialog" aria-labelledby="createTitle">
+  <form id="quick" novalidate>
+    <div class="quickHead"><h2 id="createTitle">新建 Bot</h2><button type="button" id="cancelCreate" aria-label="关闭">×</button></div>
+    <div id="big"></div>
+    <div id="colors" role="group" aria-label="头像颜色"></div>
+    <div id="shapes" role="group" aria-label="头像形状"></div>
+    <label class="field">名字<input id="newname" maxlength="32" required placeholder="给 Bot 起个名字" autocomplete="off"></label>
+    <div id="createError" class="error" role="alert"></div>
+    <div class="line"><button type="button" id="cancelCreate2">取消</button><button type="submit" class="black" id="createSubmit">开始聊天</button></div>
+  </form>
+</dialog>
+
+<dialog id="config" aria-label="Bot 设置"></dialog>
+
+<dialog id="memory" aria-labelledby="memoryTitle">
+  <div class="memHead">
+    <span id="memoryFace"></span>
+    <h2 id="memoryTitle" tabindex="-1" autofocus>记忆</h2>
+    <span id="memoryOwner" class="memOwner"></span>
+    <button type="button" class="push iconBtn" data-mem="close" aria-label="关闭" title="关闭"></button>
+  </div>
+  <div class="memTools">
+    <div class="memTabs" id="memoryTabs" role="tablist"></div>
+    <div class="memActions">
+      <button type="button" class="iconBtn" data-mem="search" title="搜索" aria-label="搜索"></button>
+      <button type="button" class="memAdd" data-mem="add">＋ 记一条</button>
+    </div>
+  </div>
+  <label id="memoryFind" hidden><span id="memoryFindIcon"></span><input id="memorySearch" type="search" autocomplete="off" aria-label="搜索当前列表" placeholder="搜索"></label>
+  <div id="memoryRows" class="scroll"></div>
+  <div id="memoryError" role="alert"></div>
+  <div class="memFoot">
+    <span id="memoryHint">只对当前 Bot 生效</span>
+    <button type="button" data-mem="profile">共享称呼和时区</button>
+  </div>
+</dialog>
+
+<dialog id="teamDialog" class="teamDialog" aria-labelledby="teamTitle">
+  <div class="teamHead">
+    <h2 id="teamTitle">我的空间</h2>
+    <button type="button" class="push iconBtn" data-team="close" aria-label="关闭">×</button>
+  </div>
+  <nav class="teamTabs" id="teamTabs">
+    <button type="button" data-tab="todos">需要你决定<span id="todoCount"></span></button>
+    <button type="button" data-tab="tasks">任务<span id="taskCount"></span></button>
+    <button type="button" data-tab="projects">项目</button>
+    <button type="button" data-tab="schedules">自动任务</button>
+    <button type="button" data-tab="removed" id="removedTab" hidden>已删除<span id="removedCount"></span></button>
+  </nav>
+  <div id="teamBody" class="teamBody scroll"></div>
+</dialog>
+
+<dialog id="sheet" aria-label="信息"></dialog>
 <div id="toasts"></div>
-<div id="ov"><div class="modal">
-  <div class="ml"><h3>收件箱</h3><div class="lst" id="ilist"></div><div class="keys">↑↓ 切换 · Enter 主操作 · Esc 关闭<br>审查时 bot 照常在后台干活</div></div>
-  <div class="mr" id="idetail"></div>
-</div></div>
-<div id="ed"><div class="edm" id="edm"></div></div>
-<div id="lightbox" onclick="this.classList.remove('show')"><img alt=""></div>
+<div id="lightbox"><img alt=""></div>
+<input type="file" id="filePicker" accept="image/*" multiple hidden>
 <script src="/web/vendor/marked.min.js"></script>
 <script src="/web/vendor/purify.min.js"></script>
 <script src="/web/vendor/highlight.min.js"></script>
 <script src="/web/vendor/mermaid.min.js"></script>
 <script src="/web/render.js"></script>
 <script src="/web/app.js"></script>
-<script src="/web/editor.js"></script>
-<script src="/web/desk.js"></script>
+<script src="/web/memory.js"></script>
+<script src="/web/team.js"></script>
 </body>
 </html>

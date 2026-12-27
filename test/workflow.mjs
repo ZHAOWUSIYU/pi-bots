@@ -14,10 +14,12 @@ export async function exercise({ root, api, until, setScript, restart, worker })
 	const artifact = "report.txt", content = "PI_BOTS_VERIFIED\n";
 	const file = path.join(root, artifact);
 	const current = async () => (await api("state")).tasks[0];
-	const reopen = async count => {
+	const reopen = async () => {
 		await page.goto("about:blank");
 		await page.goto(await restart());
-		await page.getByText("任务 · " + count, { exact: true }).click();
+		await page.locator("#spaceBtn").click();
+		await page.locator('#teamTabs [data-tab="tasks"]').click();
+		await page.locator("#taskForm").waitFor();
 	};
 	const calls = [];
 	const script = steps => setScript(body => {

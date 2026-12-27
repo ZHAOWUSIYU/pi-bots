@@ -33,7 +33,7 @@ export async function testBridge(base, previous, spool) {
 	bridge({
 		on(name, handler) { handlers[name] = handler; },
 		registerCommand() {}, registerTool(tool) { tools[tool.name] = tool; }, appendEntry,
-		getActiveTools: () => active, getAllTools: () => [{ name: "memory_search" }, { name: "bot_state" }], setActiveTools(names) { active = names; },
+		getActiveTools: () => active, getAllTools: () => [{ name: "memory_search" }, { name: "bot_state" }, { name: "remember_private" }], setActiveTools(names) { active = names; },
 		sendUserMessage(content) {
 			if (!rejected) throw new Error("simulated rejection");
 			inputs.push(JSON.stringify(content));
@@ -41,6 +41,7 @@ export async function testBridge(base, previous, spool) {
 	});
 	try {
 		await handlers.session_start({}, {
+			model: { provider: "local", id: "mock" }, // pollLoop waits until Pi has a model
 			sessionManager: { getSessionId: () => "restored", getSessionFile: () => "", getEntries: () => entries },
 			ui: { notify(message) {
 				assert.match(message, /simulated rejection/);
@@ -62,10 +63,19 @@ export async function testBridge(base, previous, spool) {
 		assert.equal(entries.at(-1).data.ids.length, 2);
 		assert.notEqual(entries.at(-1).data.ids[0], previous);
 		assert.ok(active.includes("memory_search"));
+		assert.ok(active.includes("remember_private"));
+		const result = await tools.remember_private.execute("remember", { kind: "lesson", text: "PRIVATE_LESSON" });
+		assert.equal(result.details.saved, true);
 		const sections = { memory: "native RAG context" };
 		await handlers.before_agent_start({ systemPromptOptions: { sections, skills: [] } }, {});
 		assert.ok(active.includes("bot_state"));
 		assert.match(sections["bot-role"], /Bot ID: boss/);
+		assert.match(sections["bot-role"], /PRIVATE_LESSON/);
+		const memory = data => fetch(base + 'memory', { method: 'POST', body: JSON.stringify({ role: 'boss', ...data }) }).then(r => r.json());
+		const item = (await memory({ action: 'list' })).rows.find(r => r.text === 'PRIVATE_LESSON');
+		assert.ok((await memory({ action: 'forget', id: item.id, version: item.version })).ok);
+		await handlers.before_agent_start({ systemPromptOptions: { sections, skills: [] } }, {});
+		assert.doesNotMatch(sections['bot-role'], /PRIVATE_LESSON/);
 		const response = await tools.bot_state.execute("query", {}, null, null, { model: { provider: "local", id: "mock" } });
 		const view = JSON.parse(response.content[0].text);
 		assert.equal(view.identity.id, "boss");

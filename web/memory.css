@@ -1,0 +1,59 @@
+#memory{width:min(650px,82vw);height:min(555px,85dvh);padding:0;overflow:hidden;border:0;border-radius:23px;box-shadow:0 24px 95px -12px #19192242,0 3px 15px #1111;color:#1b1b1e;font-size:14px;background:#fff}
+#memory[open]{display:flex;flex-direction:column}
+#memory::backdrop{background:rgba(28,29,35,.26)}
+#memory .memHead{display:flex;align-items:center;gap:9px;padding:21px 24px 9px 28px;flex:none}
+#memory .memHead h2{font-size:22px;letter-spacing:-.55px;font-weight:650;margin:0;outline:0}
+#memory .memOwner{color:#767981;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#memory .memHead .iconBtn{margin-left:auto;font-size:23px;line-height:1;color:#656870;padding:4px}
+#memory .memTools{display:flex;align-items:center;gap:10px;margin:0 29px;min-height:55px;border-bottom:1px solid #ebebed;flex:none}
+#memory .memTabs{display:flex;gap:24px;align-self:stretch;flex:1}
+#memory .memTabs button{height:100%;position:relative;color:#77777d;font-size:14px;gap:7px;border-radius:0;padding:0 1px;background:none}
+#memory .memTabs button:hover{background:none;color:#1a1a1c}
+#memory .memTabs button span{font-size:12px;font-weight:400;color:#8b8e95}
+#memory .memTabs button[aria-pressed=true]{color:#19191c;font-weight:600}
+#memory .memTabs button[aria-pressed=true]:after{content:'';position:absolute;bottom:-1px;height:2px;background:#161616;left:0;right:0;border-radius:2px}
+#memory .memActions{display:flex;align-items:center;gap:6px;margin-left:auto}
+#memory .memActions .iconBtn{font-size:14px}
+#memory .memAdd{font-size:13px;background:#f3f3f5;color:#28282c;padding:6px 12px;border-radius:18px;gap:4px}
+#memory .memAdd:hover{background:#eaeaec}
+#memoryFind{display:flex;align-items:center;gap:8px;margin:12px 28px 0;padding:9px 12px;background:#f5f5f6;border-radius:10px;color:#73737b;flex:none}
+#memorySearch{font-size:14px;color:#222}
+#memoryRows{padding:3px 28px 8px;scrollbar-color:#e3e3e7 transparent;overflow-anchor:none;overscroll-behavior:contain;min-height:0;flex:1;overflow:auto}
+#memoryRows .m-row{border-bottom:1px solid #eeeef0}
+#memoryRows .m-row:last-child{border:0}
+#memoryRows .m-read{justify-content:space-between;width:calc(100% + 24px);margin:0 -12px;gap:18px;padding:17px 12px;line-height:1.55;border-radius:12px}
+#memoryRows .m-read:hover{background:#f8f8f9}
+#memoryRows .m-read>span{min-width:0}
+#memoryRows .m-text{display:block;font-size:15px;overflow-wrap:anywhere;white-space:pre-wrap}
+#memoryRows .m-row:not(.m-expanded) .m-text{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+#memoryRows .m-read small{display:flex;align-items:center;gap:7px;font-size:12px;color:#797980;margin-top:6px}
+#memoryRows .m-read i{font-style:normal}
+#memoryRows .m-read>svg{color:#a3a3aa}
+#memoryRows .m-expanded .m-read>svg{transform:rotate(90deg)}
+#memoryRows .m-expanded .m-text{font-weight:600}
+#memoryRows .m-more{font-size:14px;line-height:1.76;color:#57575e;padding:0 0 12px;overflow-wrap:anywhere}
+#memoryRows .m-more p{margin:0 0 10px}
+#memoryRows .m-example{background:#f6f6f7;border-radius:10px;padding:11px 15px;margin-bottom:8px}
+#memoryRows .m-example b{display:block;font-size:12px;color:#78787f;margin-bottom:2px;font-weight:500}
+#memoryRows .m-more .line{gap:8px;margin-left:-7px}
+#memoryRows .m-more button{font-size:13px;padding:5px 8px;gap:5px}
+#memoryRows .m-forget{color:#a64737}
+#memoryRows .m-forget:hover{background:#fff1ec}
+#memoryRows #m-form{padding:14px 0}
+#memoryRows textarea{display:block;width:100%;border:1px solid #c3c3ca;padding:10px 13px;line-height:1.65;font-size:15px;resize:vertical;min-height:80px;max-height:175px;border-radius:12px;margin-bottom:9px}
+#memoryRows textarea:focus{border-color:#8d8d93;box-shadow:0 0 0 2px #00000009}
+#memoryRows #m-form button{font-size:13px;padding:7px 17px}
+#memoryRows #m-form .black{background:#202023;color:#fff}
+#memoryError{flex:none;font-size:13px;color:#a64737;padding:0 28px}
+#memoryError:not(:empty){padding-top:9px;padding-bottom:9px}
+#memory .memFoot{display:flex;align-items:center;justify-content:space-between;flex:none;border-top:1px solid #eeeef0;min-height:50px;margin:0 28px;font-size:12px;color:#828287;gap:10px}
+#memory .memFoot button{font-size:12px;color:#74777c;padding:5px 7px}
+#memoryRows .m-empty{padding:75px 30px;text-align:center;color:#838389;line-height:1.8}
+#memoryRows .mMeta{font-size:12px;color:#8a8d94;margin:0 0 8px!important;line-height:1.6}
+#memoryRows .profileIntro{padding:4px 0 12px;text-align:left;font-size:13px;line-height:1.8;color:#74777d}
+#memoryRows .memProfile{display:flex;gap:12px;align-items:center;padding:15px 0;border-bottom:1px solid #eeeef0}
+#memoryRows .memProfile label{flex:1;display:flex;align-items:center;gap:12px;font-size:14px}
+#memoryRows .memProfile input{border:1px solid #dcdde0;font:inherit;padding:9px 12px;border-radius:10px;flex:1;min-width:0}
+#memoryRows .memProfile button{font-size:13px;background:#f0f0f2;padding:7px 12px}
+#memoryRows .memProfile .memSave{background:#202023;color:#fff}
+#memoryRows .memProfile p{line-height:1.8;color:#73757c;margin:0 0 10px;font-size:13px}

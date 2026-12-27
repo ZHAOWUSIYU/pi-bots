@@ -79,8 +79,13 @@ try {
 	await bootHub();
 	const api = async (route, body) => (await fetch(url + "api/" + route, body && { method: "POST", body: JSON.stringify(body) })).json();
 	await api("bot/update", { name: "boss", goal: "GOAL_SENTINEL" });
+	for (const role of ["boss", "dv-a"]) {
+		const saved = await api("memory", { role, action: "add", kind: "memory", text: `PROFILE_SENTINEL_${role}` });
+		assert.equal(saved.ok, true);
+	}
 	function bootPi(...args) {
-		pi = spawn(process.env.PI_BIN || "pi", ["--mode","rpc","--model","audit/local","-ne","-e",path.join(repo,"bridge/index.ts"),"-e",path.join(system,"index.ts"), ...args],
+		const cli = process.env.PI_CLI_JS;
+		pi = spawn(cli ? process.execPath : process.env.PI_BIN || "pi", [...(cli ? [cli] : []),"--mode","rpc","--model","audit/local","-ne","-e",path.join(repo,"bridge/index.ts"),"-e",path.join(system,"index.ts"), ...args],
 			{ cwd: root, env });
 		pi.stderr.pipe(process.stderr);
 		createInterface({ input: pi.stdout }).on("line", line => {
@@ -96,6 +101,9 @@ try {
 	const first = JSON.stringify(requests[0].messages);
 	assert.match(first, /GOAL_SENTINEL/);
 	assert.match(first, /RECALL_SENTINEL/);
+	assert.match(first, /PROFILE_SENTINEL_boss/);
+	assert.doesNotMatch(first, /PROFILE_SENTINEL_dv-a/);
+	assert.ok(requests[0].tools.some(t => t.function.name === "remember_private"));
 	assert.ok(requests[0].tools.some(t => t.function.name === "memory_search"));
 	const result = requests[1].messages.find(m => m.role === "tool");
 	assert.equal(JSON.parse(result.content).identity.id, "boss");
@@ -118,6 +126,8 @@ try {
 	await until(() => requests.length >= 3, "fresh input after restart");
 	const resumed = JSON.stringify(requests[2].messages);
 	assert.match(resumed, /second input after restart/);
+	assert.match(resumed, /PROFILE_SENTINEL_boss/);
+	assert.doesNotMatch(resumed, /PROFILE_SENTINEL_dv-a/);
 	assert.equal(resumed.split("inspect the assigned goal").length - 1, 1);
 	console.log("ok: Pi RPC, memory-rag recall, goal, bot_state, ACK, session restart and deduplication");
 	if (process.argv.includes("--workflow")) {
@@ -146,5 +156,5 @@ try {
 	await stop(pi);
 	await stop(hub);
 	server.close();
-	fs.rmSync(root, { recursive: true, force: true });
+	fs.rmSync(root, { recursive: true, force: true, maxRetries: 6 });
 }

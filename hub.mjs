@@ -19,6 +19,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { scope, instruction, update } from "./lib/workspace.mjs";
+import { openBotMemory, memoryRequest } from "./lib/bot-memory.mjs";
 import { NAME_RE, readDef, writeDef, listDefs, scanSkills } from "./lib/def.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +35,7 @@ const SKILL_DIRS = (CFG.skillDirs || (CFG.dvSkills ? [path.join(CFG.dvSkills, "s
 let extraSkills = []; let extraAt = 0;
 function hubSkills() { if (Date.now() - extraAt > 30_000) { extraSkills = scanSkills(SKILL_DIRS); extraAt = Date.now(); } return extraSkills; }
 fs.mkdirSync(DATA, { recursive: true });
+const botMemory = openBotMemory(DATA);
 const FILES = path.join(DATA, "files");
 fs.mkdirSync(FILES, { recursive: true });
 const IMG_EXT = { "image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp", "image/svg+xml": ".svg" };
@@ -109,7 +111,7 @@ function teamView() {
 		activeByRole.get(b.role).push(b.sid);
 	}
 	const defs = listDefs(DEFS);
-	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), role: d.name, activeSids: activeByRole.get(d.name) || [], label: d.label || defaultLabel(d.name), color: d.color || "", note: d.note || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
+	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), cwd: b?.cwd || mem.sessions?.[0]?.cwd || "", sessionCount: mem.sessions?.length || (mem.sessionFile ? 1 : 0), role: d.name, activeSids: activeByRole.get(d.name) || [], label: d.label || defaultLabel(d.name), color: d.color || "", shape: /^[0-4]$/.test(String(d.shape ?? "")) ? Number(d.shape) : null, note: d.note || "", goal: d.goal || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
 	for (const [role, b] of live) if (!defs.some(d => d.name === role)) out.push({ ...botView(b), label: defaultLabel(role), defined: false });
 	return out;
 }
@@ -144,8 +146,9 @@ function defError(d, isNew) {
 	return "";
 }
 function cleanDef(b) {
-	const list = v => v === null || v === undefined ? undefined : (Array.isArray(v) ? v : String(v).split(",")).map(x => String(x).trim()).filter(Boolean);
-	return { name: String(b.name || "").trim().toLowerCase(), label: String(b.label || "").trim(), color: String(b.color || "").trim(), model: String(b.model || "").trim(), note: String(b.note || "").trim(), goal: String(b.goal || "").trim(), tools: list(b.tools), skills: list(b.skills), prompt: String(b.prompt || "") };
+	const list = v => v === undefined ? undefined : v === null ? null : (Array.isArray(v) ? v : String(v).split(",")).map(x => String(x).trim()).filter(Boolean);
+	const shape = b.shape === undefined || b.shape === null ? undefined : (b.shape === "" ? "" : String(b.shape));
+	return { name: String(b.name || "").trim().toLowerCase(), label: String(b.label || "").trim(), color: String(b.color || "").trim(), ...(shape === undefined ? {} : { shape: /^[0-4]$/.test(shape) ? shape : "" }), model: String(b.model || "").trim(), note: String(b.note || "").trim(), goal: String(b.goal || "").trim(), tools: list(b.tools), skills: list(b.skills), prompt: String(b.prompt || "") };
 }
 function openMember(name) {
 	const m = members[name] ||= {}; m.removed = false; m.opening = true; persist();
@@ -163,7 +166,7 @@ function createBot(d, by) {
 }
 function updateBot(d, by) {
 	const old = readDef(DEFS, d.name); if (!old) return { ok: false, error: `没有 ${d.name}` };
-	const merged = { ...old }; for (const k of ["label", "color", "model", "note", "goal", "tools", "skills", "prompt"]) if (d[k] !== undefined) merged[k] = d[k];
+	const merged = { ...old }; for (const k of ["label", "color", "shape", "model", "note", "goal", "tools", "skills", "prompt"]) if (d[k] !== undefined) merged[k] = d[k];
 	const err = defError(merged, false); if (err) return { ok: false, error: err };
 	writeDef(DEFS, merged);
 	addFeed({ kind: "note", text: `${by} 改了 ${merged.label || defaultLabel(d.name)} 的定义（下一轮生效）`, tags: [d.name] });
@@ -481,7 +484,25 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
-		if (u.pathname === "/api/state") return json(res, 200, { team, tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/state") return json(res, 200, { personalMemory: 1, team, tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		// Separate local owner UI from session operations. Never stream private profiles via SSE/state.
+		if (u.pathname === "/api/memory" && req.method === "POST") {
+			res.setHeader("cache-control", "no-store");
+			const b = await body(req);
+			if (!b || typeof b.role !== "string" || !NAME_RE.test(b.role) || !readDef(DEFS, b.role) || members[b.role]?.removed)
+				return json(res, 400, { ok: false, error: "Bot 不存在或已移除" });
+			return json(res, 200, botMemory.change(b.role, b));
+		}
+		if (u.pathname === "/api/bot/memory" && req.method === "POST") {
+			res.setHeader("cache-control", "no-store");
+			const b = await body(req);
+			const bot = bots.get(b?.sid);
+			if (!bot || (b.role !== undefined && bot.role !== b.role) || now() - bot.lastSeen >= 30_000 || !NAME_RE.test(bot.role) || !readDef(DEFS, bot.role) || members[bot.role]?.removed)
+				return json(res, 403, { ok: false, error: "会话不可用" });
+			if (b.action === "context") return json(res, 200, { ok: true, role: bot.role,
+				...botMemory.context(bot.role, typeof b.prompt === "string" ? b.prompt : "") });
+			return json(res, 200, botMemory.change(bot.role, b, "bot"));
+		}
 		if (u.pathname === "/api/bot/state" && req.method === "POST") {
 			const { sid } = await body(req);
 			const bot = bots.get(sid);
@@ -701,6 +722,16 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/send" && req.method === "POST") {
 			const b = await body(req);
+			if (b.from === "user" && b.personalChat === true && !b.images?.length) {
+				const request = memoryRequest(b.text);
+				if (request) {
+					if (typeof b.to !== "string" || !NAME_RE.test(b.to) || !readDef(DEFS, b.to) || members[b.to]?.removed)
+						return json(res, 400, { ok: false, error: "Bot 不存在或已移除" });
+					// Do not copy a personal memory command into the team feed, transcript or pending queue.
+					const result = request.action === "list" ? { ok: true, open: true } : botMemory.change(b.to, request);
+					return json(res, 200, { ...result, memory: true });
+				}
+			}
 			let imgs = [];
 			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
 			return json(res, 200, send(b.from || "user", b.to, b.text || "", {}, imgs));

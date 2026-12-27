@@ -10,8 +10,8 @@ session sidebar and your pi settings stay as they are.
 one pi window (with the session sidebar)                web page http://127.0.0.1:8815/
   your session ── /bot on                               ┌───────────────────────────────┐
   ├─ 监管   (background session, sidebar shows it)       │ bots · + 添加 · 设置          │
-  ├─ DV-A   (background session)          ── bot-hub ── │ feed, inbox, plan progress    │
-  └─ DV-B … (added on the page or by the supervisor)    └───────────────────────────────┘
+  ├─ Neo    (background session)          ── bot-hub ── │ conversations · chat · space  │
+  └─ Echo … (added on the page or by the supervisor)    └───────────────────────────────┘
 ```
 
 A bot is defined by one file, `bots/<name>.md`: a short header (label, note, model, tools, skills) and the system
@@ -26,7 +26,7 @@ prompt. The page edits these files; you can also edit them by hand. A change tak
 | `lib/def.mjs` | Reads and writes `bots/<name>.md`; finds skills on disk. |
 | `bots/` | Your bot definitions (not in git). Made from `roles/boss.md` and `roles/worker.md` the first time. |
 | `roles/` | The default system prompts of the supervisor and of a member; a new bot on the page starts from `worker.md`. |
-| `web/` | The page: bots on the left (add, settings, remove, restore), live feed in the middle with an input box, plan progress on the right, the inbox as a window in the middle of the screen. |
+| `web/` | The desktop page: Bot conversations on the left, the current chat in the middle, that Bot's personal space on the right. Secondary team tools open from **我的空间**. |
 | `config.example.json` | Where dv-skills is, which modules can be accepted, `skillDirs` (extra skill folders a bot can be given; default the dv-skills `skills/`). Copy to `config.json`. |
 | `test/` | `team.mjs` (hub API, no pi), `e2e-team.sh` (a real pi window in tmux: /bot on, add, edit, remove, the supervisor proposes a bot), `e2e.mjs` (supervisor and DV-A do one case), `formats.mjs` (every message format). |
 
@@ -51,12 +51,12 @@ prompt. The page edits these files; you can also edit them by hand. A change tak
 | `/bot as <name>` | Make this very session the bot `<name>` (for scripts and RPC mode, where there is no sidebar). |
 
 On the page:
-- **+ 添加**: name, label, one line about it, system prompt, tools, skills, model. The session opens at once; the
-  sidebar lists it with a coloured `bot` mark (yellow for the supervisor).
-- **设置** (on a bot, when you point at it): the same fields; saving takes effect from its next turn. **删除** closes
-  its session; it is listed under 已删除 with **恢复**.
-- Tabs: **全部** shows everything and lets you choose who to send to; the tab of one bot shows only that bot.
-- The inbox (key `I`) opens in the middle of the screen; ↑↓ to move, Enter for the main button, Esc to close.
+- The left column lists conversations. Select one Bot to chat; the header shows only the clean user/Bot conversation, not tool logs.
+- **＋** creates a Bot with a name, avatar colour and shape, then opens its chat immediately. Its internal ID is generated automatically.
+- The right personal space shows the Bot's role, model, long-term goal, memory, skills, tools, work directory, routines and session references. Click the pencil to edit real settings: display name, role, goal, system prompt, model, skills and tools. Saving takes effect from the next turn.
+- **记忆** opens a floating list of the current Bot's remembered preferences and work lessons. Add, search, correct or forget entries there, or say `记住：…` / `记住经验：…` in chat. Shared name and time zone require explicit confirmation.
+- **我的空间** in the footer opens decisions, tasks, projects and schedules. Admins can create/dispatch tasks and review/resume them without putting task management in the main chat.
+- Removing a Bot closes its session but keeps its definition, transcript and memory; restoring/reopening it resumes the same identity.
 
 All bots run in this one pi window: closing it stops them, and the next `/bot on` continues their sessions.
 A message to a bot whose session is not open is kept and handed over when it opens.
@@ -114,7 +114,7 @@ node test/formats.mjs [a.png]   # a test bot posts every message format and one 
 
 ## Persistent tasks
 
-Open **任务** next to the inbox. Choose a defined bot, enter a goal and acceptance criteria, and select **创建并派发**. Chat messages stay separate. Update both Hub and Bridge before using tasks.
+Open **我的空间 → 任务**. Choose a defined bot, enter a goal and acceptance criteria, and select **创建并派发**. Task instructions are not mixed into the personal conversation view. Update both Hub and Bridge before using tasks.
 
 The bot uses `task_progress` with `action=list` to inspect work, then reports `running`, `blocked` or `review` with the current task ID, revision and checkpoint. Review requires an artifact reference and verification evidence. Inspect those claims before clicking **确认验收**. The Hub does not independently run the checks.
 
@@ -124,7 +124,17 @@ After interruption, first confirm the old run has stopped. **从检查点继续*
 
 A running task whose reporting session is missing is marked **需核对**. The same role in another session cannot update the checkpoint until a person resumes the task. On reconnection, the next Pi turn receives up to five unfinished task references. This does not start a new turn or re-run tools.
 
-Long-term memory belongs to [memory-rag](https://github.com/ZHAOWUSIYU/memory-rag). Its Pi extension (system/index.ts) handles retrieval, injection and session processing. The Hub keeps operational task state only. It does not install a second memory provider, trigger indexing on acceptance, or provide a keyword fallback.
+### Personal Bot memory
+
+Select one Bot in the left column, then use the chat composer; open **记忆** from its personal space to review corrections. `记住：早报只写变化`, `记住经验：交付时附测试结果`, `你记得什么？`, `把记忆：早报只写变化 改成 早报只列三条` and `忘记：早报只列三条` work even when the Bot is offline. These explicit text-only requests are handled locally, outside the shared feed and delivery queue. Corrections and forgetting require an exact private match (ignoring trailing sentence punctuation). Use **记忆** to search, correct or forget entries. Other messages go through normal chat. The model can also append a private note with `remember_private`; it cannot use that tool to edit, delete or share notes.
+
+The Hub keeps private preferences and lessons by stable Bot ID in `BOT_HUB_DATA/bot-profiles-v1.json` (local plaintext). Chat reset, soft removal/restore, session changes and display renames do not erase them. Only a confirmed display name or time zone in **共享称呼和时区** applies to all personal Bots, including future ones. Stop sharing there. Each new turn gets the shared fields and at most ten relevant or recent private notes (1,800 characters total). These may be sent to your model provider. Forgetting removes future profile context, not previous chat, provider data or copies elsewhere. Do not store secrets.
+
+This is a single-user localhost application. Role filtering is not an access-control boundary against other local processes, filesystem tools or third-party extensions. The owner interface can manage every role. No transcript migration, automatic task indexing or external memory changes are performed.
+
+### Optional external memory-rag
+
+The independent [memory-rag](https://github.com/ZHAOWUSIYU/memory-rag) Pi extension (system/index.ts) handles its own retrieval, injection and session processing. The profile does not replace, scope or clear that extension’s data.
 
 When Pi loads the extension, newly seeded boss and dv-a definitions allow its memory_search tool. Existing definitions are left intact. For an existing bot with an explicit tool list, check whether memory_search is enabled in the editor. Tool selection alone does not control the extension’s automatic context injection or establish separate memory stores for different roles.
 
