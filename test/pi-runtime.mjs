@@ -16,6 +16,7 @@ assert.ok(source, "Set MEMORY_RAG_SYSTEM to the memory-rag system directory");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-bots-smoke-"));
 const system = path.join(root, "system");
 const requests = [];
+const streamMetrics=process.argv.includes("--stream-metrics");
 let workflow;
 const server = http.createServer(async (req, res) => {
 	let raw = "";
@@ -31,7 +32,9 @@ const server = http.createServer(async (req, res) => {
 	if (step?.pause) return; // keep Pi in flight until the crash test stops it
 	const tool = step ? !!step.name : requests.length === 1;
 	const delta = tool ? { tool_calls: [{ index: 0, id: "call_" + requests.length, type: "function", function: { name: step?.name || "bot_state", arguments: JSON.stringify(step?.args || {}) } }] } : { content: "AUDIT_COMPLETE" };
-	for (const [part, reason] of [[{ role: "assistant" }, null], [delta, null], [{}, tool ? "tool_calls" : "stop"]]) {
+	const parts=streamMetrics&&!tool?[[{role:"assistant"},null],[{content:"AUDIT_"},null],[{content:"COMPLETE"},null],[{}, "stop"]]:[[{role:"assistant"},null],[delta,null],[{},tool?"tool_calls":"stop"]];
+	for (const [i,[part, reason]] of parts.entries()) {
+		if(streamMetrics&&!tool&&i===2)await delay(300);
 		res.write("data: " + JSON.stringify({ id: "audit", model: "local", object: "chat.completion.chunk",
 			choices: [{ index: 0, delta: part, finish_reason: reason }] }) + "\n\n");
 	}
@@ -44,7 +47,7 @@ async function stop(child) {
 	child.kill("SIGKILL");
 	await done;
 }
-const env = { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: root, PI_SKIP_VERSION_CHECK: "1",
+const env = { PATH: process.env.PATH, HOME: root, PI_CODING_AGENT_DIR: root, PI_SKIP_VERSION_CHECK: "1", PI_BOTS_SCOPED_RAG:"boss",
 	BOT_HUB_DATA: path.join(root, "data"), BOT_HUB_DEFS: path.join(root, "bots"), BOT_HUB_CONFIG: path.join(root, "hub.json") };
 async function until(check, label) {
 	for (let i = 0; i < 150; i++) {
@@ -84,8 +87,9 @@ try {
 		assert.equal(saved.ok, true);
 	}
 	function bootPi(...args) {
+		const worker=args.includes("--worker");args=args.filter(x=>x!=="--worker");
 		const cli = process.env.PI_CLI_JS;
-		pi = spawn(cli ? process.execPath : process.env.PI_BIN || "pi", [...(cli ? [cli] : []),"--mode","rpc","--model","audit/local","-ne","-e",path.join(repo,"bridge/index.ts"),"-e",path.join(system,"index.ts"), ...args],
+		pi = spawn(cli ? process.execPath : process.env.PI_BIN || "pi", [...(cli ? [cli] : []),"--mode","rpc","--model","audit/local","-ne","-e",path.join(repo,"bridge/index.ts"),...(!worker?["-e",path.join(system,"index.ts")]:[]), ...args],
 			{ cwd: root, env });
 		pi.stderr.pipe(process.stderr);
 		createInterface({ input: pi.stdout }).on("line", line => {
@@ -95,8 +99,30 @@ try {
 	bootPi();
 	pi.stdin.write(JSON.stringify({ type: "prompt", message: "/bot as boss" }) + "\n");
 	await until(async () => (await api("state")).bots.some(b => b.role === "boss" && b.alive), "hello");
+	let streamAbort,metrics={};
+	if(streamMetrics){
+		streamAbort=new AbortController();
+		const response=await fetch(url+"api/stream",{signal:streamAbort.signal});
+		void (async()=>{let buf="";const decoder=new TextDecoder();
+			try{for await(const chunk of response.body){buf+=decoder.decode(chunk,{stream:true});const events=buf.split("\n\n");buf=events.pop();
+				for(const raw of events){const event=raw.match(/^event: (.+)$/m)?.[1],value=raw.match(/^data: (.+)$/m)?.[1];if(!value||!metrics.started)continue;
+					const data=JSON.parse(value),dt=performance.now()-metrics.started;
+					if(event==="bots"&&data.some(x=>x.role==="boss"&&x.state==="working"))metrics.working??=dt;
+					if(event==="delta"&&data.role==="boss"&&!data.done&&data.text.includes("AUDIT_"))metrics.firstDelta??=dt;
+					if(event==="feed"&&data.from==="boss"&&data.text==="AUDIT_COMPLETE")metrics.final??=dt;
+				}
+			}}catch{} })();
+		metrics.started=performance.now();
+	}
 	await api("send", { to: "boss", text: "inspect the assigned goal" });
+	if(streamMetrics)metrics.accepted=performance.now()-metrics.started;
 	await until(async () => (await api("state")).feed.some(f => f.text === "AUDIT_COMPLETE"), "Pi reply");
+	if(streamMetrics){
+		await until(()=>metrics.final!=null&&metrics.firstDelta!=null,"separate delta and final SSE");
+		assert(metrics.firstDelta<metrics.final);assert(metrics.final-metrics.firstDelta>=150);
+		console.log("local scripted-provider latency ms:",JSON.stringify(Object.fromEntries(Object.entries(metrics).filter(([k])=>k!=="started").map(([k,v])=>[k,Math.round(v)]))));
+		streamAbort.abort();
+	}
 	assert.equal(requests.length, 2);
 	const first = JSON.stringify(requests[0].messages);
 	assert.match(first, /GOAL_SENTINEL/);
@@ -146,7 +172,7 @@ try {
 				return url;
 			},
 			async worker() {
-				bootPi();
+				bootPi("--worker");
 				pi.stdin.write(JSON.stringify({ type: "prompt", message: "/bot as dv-a" }) + "\n");
 				await until(async () => (await api("state")).bots.some(b => b.role === "dv-a" && b.alive), "worker");
 			}

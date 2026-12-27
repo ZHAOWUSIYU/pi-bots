@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {randomUUID} from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {pathToFileURL,fileURLToPath} from "node:url";
+const external=process.env.MEMORY_RAG_SYSTEM;
+assert(external,"Set MEMORY_RAG_SYSTEM to original RAG system");
+const root=fs.mkdtempSync(path.join(os.tmpdir(),"pi-growth-hub-")),rag=path.join(root,"rag");
+fs.mkdirSync(path.join(rag,"experience"),{recursive:true});
+fs.mkdirSync(path.join(rag,"system"));
+for(const file of ["memory.mjs","lib.mjs","store.mjs"])fs.copyFileSync(path.join(external,file),path.join(rag,"system",file));
+const {formatExperience}=await import(pathToFileURL(path.join(rag,"system","memory.mjs")).href);
+fs.writeFileSync(path.join(rag,"experience","verified.md"),formatExperience({title:"Verified example",scope:"通用",updated:"2026-12-20",verified:"2026-12-21",origin:"dream",sources:["fixture#1"],body:"Evidence verified with source."}));
+fs.writeFileSync(path.join(root,"config.json"),'{"modules":{}}');
+const token=randomUUID()+randomUUID(),keys={one:randomUUID()+randomUUID(),two:randomUUID()+randomUUID()};let hub,base;
+async function stop(){if(hub&&hub.exitCode===null&&!hub.signalCode){const e=once(hub,"exit");hub.kill("SIGKILL");await e;}}
+async function boot(owner){await stop();hub=spawn(process.execPath,[fileURLToPath(new URL("../hub.mjs",import.meta.url))],{env:{...process.env,BOT_HUB_PORT:"0",BOT_HUB_CONFIG:path.join(root,"config.json"),BOT_HUB_DATA:path.join(root,"data"),BOT_HUB_DEFS:path.join(root,"bots"),BOT_MEMORY_RAG_ROOT:rag,BOT_GROWTH_OWNER_TOKEN:owner?token:""},stdio:["ignore","pipe","inherit"]});base=String((await once(hub.stdout,"data",{signal:AbortSignal.timeout(10000)}))[0]).match(/http:\/\/127\.0\.0\.1:\d+\//)[0]+"api/";}
+async function api(route,body,auth){return (await fetch(base+route,{signal:AbortSignal.timeout(3000),...(body&&{method:"POST",headers:auth?{"x-pi-bots-owner-token":auth}:{},body:JSON.stringify(body)})})).json();}
+const owner=b=>api("growth",b,token),bot=(sid,request)=>api("bot/growth",{sid,sessionKey:keys[sid],request});
+const yes=r=>{assert.equal(r.ok,true,r.error);return r;};
+try{
+ await boot(false);
+ assert.equal((await owner({action:"list"})).ok,false);
+ await boot(true);
+ assert.equal((await api("growth",{action:"inspectExperience",experienceId:"verified"})).ok,false);
+ assert.equal((await api("growth",{action:"list"},"wrong")).ok,false);
+ const bossTicket=yes(await api("growth/enroll",{role:"boss"},token)).key;
+ const reviewerTicket=yes(await api("growth/enroll",{role:"dv-a"},token)).key;
+ yes(await api("hello",{sid:"one",role:"boss",ackV1:true,growthSessionKey:keys.one,growthEnrollment:bossTicket}));yes(await api("hello",{sid:"two",role:"dv-a",ackV1:true,growthSessionKey:keys.two,growthEnrollment:reviewerTicket}));
+ const t=yes(await api("tasks",{action:"create",role:"boss",goal:"Fixture verification",criteria:"Inspect result"})).task;
+ await api("poll?sid=one&wait=50");
+ const review=yes(await api("tasks",{action:"review",sid:"one",id:t.id,revision:t.revision,checkpoint:"Done",artifact:"fixture.txt",evidence:"Checked source"})).task;
+ yes(await api("tasks",{action:"accept",id:t.id,revision:review.revision}));
+ const e=yes(await owner({action:"inspectExperience",experienceId:"verified"})).experience;
+ const g=yes(await owner({action:"grantExperience",role:"boss",taskId:t.id,experienceId:e.id,hash:e.hash,confirmShare:true})).grant;
+ assert.equal((await bot("two",{action:"readExperience",grantId:g.id})).ok,false);
+ const fakeKey=randomUUID()+randomUUID();
+ yes(await api("hello",{sid:"fake",role:"dv-a",growthSessionKey:fakeKey,growthEnrollment:bossTicket}));
+ assert.equal((await api("bot/growth",{sid:"fake",sessionKey:fakeKey,request:{action:"reviewQueue"}})).ok,false);
+ assert.equal((await api("bot/growth",{sid:"one",request:{action:"readExperience",grantId:g.id}})).ok,false);
+ assert.equal((await api("hello",{sid:"one",role:"dv-a",growthSessionKey:keys.two})).ok,false);
+ yes(await bot("one",{action:"readExperience",grantId:g.id}));
+ const c=yes(await bot("one",{action:"propose",grantId:g.id,skill:"verify-example",reflection:{summary:"Source based work",trigger:"When verifying",steps:["Read source"],verification:"Compare evidence",caution:"Check permission"}})).candidate;
+ assert.equal((await api("growth",{action:"assign",id:c.id,revision:c.revision,reviewer:"dv-a",context:"Compare evidence",confirmShare:true})).ok,false);
+ const assigned=yes(await owner({action:"assign",id:c.id,revision:c.revision,reviewer:"dv-a",context:"Compare evidence",confirmShare:true})).candidate;
+ const packet=yes(await bot("two",{action:"get",id:c.id})).candidate;
+ const validated=yes(await bot("two",{action:"validate",id:c.id,revision:assigned.revision,reviewHash:packet.reviewHash,decision:"pass",note:"Compared evidence"})).candidate;
+ assert.equal((await bot("one",{action:"approve",id:c.id,revision:validated.revision,confirm:true})).ok,false);
+ const published=yes(await owner({action:"approve",id:c.id,revision:validated.revision,confirm:true}));
+ assert.equal(published.skill.activeVersion,1);
+ assert((await api("catalog?role=boss")).skills.some(s=>s.name==="verify-example"));
+ assert(!(await api("catalog?role=dv-a")).skills.some(s=>s.name==="verify-example"));
+ assert(!(await api("def/session?name=boss")).def.skillFiles.some(s=>s.name==="verify-example"));
+ yes(await api("bot/update",{name:"boss",skills:["verify-example"]}));
+ assert((await api("def/session?name=boss")).def.skillFiles.some(s=>s.name==="verify-example"&&fs.existsSync(s.location)));
+ await boot(true);
+ assert((await api("def/session?name=boss")).def.skillFiles.some(s=>s.name==="verify-example"));
+ yes(await owner({action:"rollback",role:"boss",skill:"verify-example",revision:published.skill.revision,version:0,confirm:true}));
+ assert(!(await api("def/session?name=boss")).def.skillFiles.some(s=>s.name==="verify-example"));
+ assert(!JSON.stringify(await api("state")).includes("Evidence verified with source."));
+ console.log("ok: actual Hub owner token default-deny, verified RAG grant, cross-Bot denial, independent validation, publication, per-Bot catalog/explicit native Skill activation, restart and rollback");
+}finally{await stop();fs.rmSync(root,{recursive:true,force:true});}

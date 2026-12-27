@@ -1,4 +1,5 @@
 import { botState, registerSession } from "./lib/state.mjs";
+import { admitSchedule,checkDelegation,checkManualTask,autonomyTaskGate,findAutomationTask,reserveTool,markAutomationBlocked,publicAutomation,autonomyFor } from "./lib/autonomy.mjs";
 import { changeTask, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
@@ -12,7 +13,7 @@ import { changeTask, recoveryFor } from "./lib/tasks.mjs";
 //   POST /api/ask              a bot asks the person               {sid, kind, title, body}
 //   POST /api/answer           the person answers                  {id, choice, note}
 //   GET  /api/state, /api/stream (SSE), /  the page
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,6 +21,9 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { scope, instruction, update } from "./lib/workspace.mjs";
 import { openBotMemory, memoryRequest } from "./lib/bot-memory.mjs";
+import { openScopedRag } from "./lib/scoped-rag.mjs";
+import { openSuperGrowth } from "./lib/super-growth.mjs";
+import { openTimeline } from "./lib/timeline.mjs";
 import { NAME_RE, readDef, writeDef, listDefs, scanSkills } from "./lib/def.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -88,7 +92,8 @@ function save(name, v) { fs.writeFileSync(path.join(DATA, name) + ".tmp", JSON.s
 feed = load("feed.json", []); todos = load("todos.json", []); progress = load("progress.json", {}); members = load("members.json", {});
 // items from before titles were cleaned: give them a clean title once
 for (const t of todos) if (/[#*`|]|\n/.test(t.title || "")) t.title = titleOf(t.title, 60);
-seq = Math.max(0, ...feed.map(f => f.seq || 0), ...todos.map(t => t.seq || 0));
+const timeline = openTimeline(DATA, feed);
+seq = Math.max(0, timeline.maxSeq(), ...feed.map(f => f.seq || 0), ...todos.map(t => t.seq || 0));
 let dirty = false;
 function persist() { dirty = true; }
 setInterval(() => { if (!dirty) return; dirty = false; save("feed.json", feed.slice(-3000)); save("todos.json", todos); save("progress.json", progress); save("members.json", members); }, 1000).unref();
@@ -96,11 +101,12 @@ setInterval(() => { if (!dirty) return; dirty = false; save("feed.json", feed.sl
 function now() { return Date.now(); }
 function push(type, data) { const line = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`; for (const r of sse) r.write(line); }
 function addFeed(item) {
-	item.seq = ++seq; item.at = item.at || now();
+	item.seq ??= ++seq; item.at = item.at || now();
+	try {timeline.append(item);} catch(e){console.error("Timeline projection degraded:",e.message);}
 	feed.push(item); if (feed.length > 4000) feed = feed.slice(-3000);
 	persist(); push("feed", item); return item;
 }
-function botView(b) { return { runtimeModel: b.runtimeModel, activeTools: b.tools || null, sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
+function botView(b) { return { runtimeModel: b.runtimeModel, waiting: !!b.waiting, activeTools: b.tools || null, sid: b.sid, role: b.role, module: b.module, name: b.name, state: b.state, detail: b.detail, task: b.task, alive: now() - b.lastSeen < 30_000, lastSeen: b.lastSeen, rounds: b.rounds || 0, sims: b.sims || 0, cwd: b.cwd }; }
 // every defined bot, with the session it runs in if it does (the page lists these, not only the live ones)
 function teamView() {
 	const live = new Map(); for (const b of bots.values()) if (!live.has(b.role) || b.lastSeen > live.get(b.role).lastSeen) live.set(b.role, b);
@@ -111,7 +117,7 @@ function teamView() {
 		activeByRole.get(b.role).push(b.sid);
 	}
 	const defs = listDefs(DEFS);
-	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), cwd: b?.cwd || mem.sessions?.[0]?.cwd || "", sessionCount: mem.sessions?.length || (mem.sessionFile ? 1 : 0), role: d.name, activeSids: activeByRole.get(d.name) || [], label: d.label || defaultLabel(d.name), color: d.color || "", shape: /^[0-4]$/.test(String(d.shape ?? "")) ? Number(d.shape) : null, note: d.note || "", goal: d.goal || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
+	const out = defs.map(d => { const b = live.get(d.name); const mem = members[d.name] || {}; return { ...(b ? botView(b) : { role: d.name, alive: false, state: "idle" }), cwd: b?.cwd || mem.sessions?.[0]?.cwd || "", sessionCount: mem.sessions?.length || (mem.sessionFile ? 1 : 0), lastMessage: timeline.last(d.name) ? { seq: timeline.last(d.name).seq, at: timeline.last(d.name).at, from: timeline.last(d.name).from, text: String(timeline.last(d.name).text || "").slice(0, 160), images: timeline.last(d.name).images?.length || 0 } : null, role: d.name, activeSids: activeByRole.get(d.name) || [], label: d.label || defaultLabel(d.name), color: d.color || "", shape: /^[0-4]$/.test(String(d.shape ?? "")) ? Number(d.shape) : null, note: d.note || "", goal: d.goal || "", model: d.model || "", tools: d.tools ?? null, skills: d.skills ?? null, removed: !!mem.removed, opening: !!mem.opening, sessionFile: mem.sessionFile || "", defined: true }; });
 	for (const [role, b] of live) if (!defs.some(d => d.name === role)) out.push({ ...botView(b), label: defaultLabel(role), defined: false });
 	return out;
 }
@@ -161,7 +167,7 @@ function createBot(d, by) {
 	const err = defError(d, true); if (err) return { ok: false, error: err };
 	writeDef(DEFS, d); members[d.name] = { removed: false }; persist();
 	addFeed({ kind: "note", text: `${by} 添加了 bot ${d.label || defaultLabel(d.name)}`, tags: [d.name] });
-	const r = openMember(d.name); pushBots();
+	const r = hostAlive()&&host.lazy?{ok:false,error:"已创建，发送第一条消息时唤醒 Pi 会话。"}:openMember(d.name); pushBots();
 	return { ok: true, name: d.name, opened: r.ok, error: r.ok ? undefined : r.error };
 }
 function updateBot(d, by) {
@@ -186,7 +192,8 @@ function defFor(role) {
 	const label = d.label || defaultLabel(role);
 	const fill = t => String(t || "").replaceAll("{role}", role).replaceAll("{name}", role).replaceAll("{label}", label).replaceAll("{module_note}", "").replaceAll("{module}", "").replaceAll("{hub}", HERE.split(path.sep).join("/")).replaceAll("{dvSkills}", CFG.dvSkills || "");
 	const piSkills = new Set((catalog?.skills || []).filter(x => !x.extra).map(x => x.name));
-	const skillFiles = (d.skills || []).filter(n => !piSkills.has(n)).map(n => hubSkills().find(x => x.name === n)).filter(Boolean);
+	const generated=growth?.activeSkills(role)||[];
+	const skillFiles = (d.skills || []).filter(n => !piSkills.has(n)).map(n => hubSkills().find(x => x.name === n)||generated.find(x=>x.name===n)).filter(Boolean);
 	return { ...d, label, prompt: fill(d.prompt), skillFiles };
 }
 // a control message for a bot session (not shown to the model): e.g. its definition changed
@@ -240,7 +247,12 @@ function commitDelivery(sid, messages) {
 		updates.push(received);
 		return received;
 	}) : tasks;
-	snapshot(pending.filter(e => !ids.has(e.msg.id)), next);
+	const nextReceipts = new Map(receipts);
+	for (const m of messages) if (m.clientRequestId && nextReceipts.has(m.clientRequestId)) {
+		const r = nextReceipts.get(m.clientRequestId);
+		nextReceipts.set(m.clientRequestId, { ...r, status: "received" });
+	}
+	snapshot(pending.filter(e => !ids.has(e.msg.id)), next, nextReceipts);
 	for (const task of updates) push("task", task);
 }
 function takeInbox(sid) {
@@ -296,10 +308,48 @@ const spool = "pending.json";
 const saved = fs.existsSync(path.join(DATA, spool)) ? readJson(path.join(DATA, spool)) : { seq: 0, entries: [] };
 let pending = saved.entries;
 let tasks = saved.tasks ?? [];
+let receipts = new Map(saved.receipts || []);
 let team = saved.team ?? { projects: [], schedules: [] };
+let growth = null, growthError = "未配置原 memory-rag 路径";
+const memoryRoot=process.env.BOT_MEMORY_RAG_ROOT || CFG.memoryRagRoot;
+const growthOwnerToken=process.env.BOT_GROWTH_OWNER_TOKEN||"";
+const growthEnrollments=new Map();
+// Native standalone launcher is in the same trusted Hub process. Tickets are role-bound
+// and never sent through public state or catalog.
+export function enrollGrowthWorker(role){
+	if(!NAME_RE.test(role)||!readDef(DEFS,role))throw Error("无效 Bot");
+	const key=randomUUID()+randomUUID();growthEnrollments.set(role,key);return key;
+}
+function sameSecret(a,b){
+	if(typeof a!=="string"||typeof b!=="string"||b.length<32)return false;
+	const x=Buffer.from(a),y=Buffer.from(b);
+	return x.length===y.length&&timingSafeEqual(x,y);
+}
+function growthOwnerAuthorized(req){
+	const token=req.headers["x-pi-bots-owner-token"];
+	if(growthOwnerToken.length<32||typeof token!=="string")return false;
+	return sameSecret(token,growthOwnerToken);
+}
+if(memoryRoot) try {
+	const rag=await openScopedRag({memoryRoot});
+	growth=openSuperGrowth({dataDir:DATA,getTask:id=>tasks.find(t=>t.id===id),rag,
+		hasRole:role=>!!readDef(DEFS,role)&&!members[role]?.removed,
+		resolveSession:sid=>{const b=bots.get(sid);return b&&now()-b.lastSeen<30000?b.role:null;},
+		hasProjectAccess:(role,id)=>!!team.projects.find(p=>p.id===id&&p.roles.includes(role))});
+	growthError="";
+} catch(e){growthError="原 memory-rag 不可用；请检查配置与经验目录";console.error("growth:",e.message);}
+function growthSummary(role){
+	if(!growth)return {enabled:false,reason:growthError};
+	const r=growth.owner({action:"list",role});
+	if(!r.ok)return {enabled:false,reason:r.error};
+	const c=r.candidates||[],skills=r.skills||[];
+	return {enabled:true,ownerMutation: growthOwnerToken.length>=32,grants:r.grants?.length||0,candidates:c.length,validated:c.filter(x=>["validated","approved"].includes(x.status)).length,
+		published:skills.filter(x=>x.activeVersion>0).length,updatedAt:Math.max(0,...c.map(x=>x.updatedAt||0))||null};
+}
 seq = Math.max(seq, saved.seq);
-function snapshot(entries, nextTasks = tasks) {
-	save(spool, { seq, entries, tasks: nextTasks, team });
+function snapshot(entries, nextTasks = tasks, nextReceipts = receipts) {
+	save(spool, { seq, entries, tasks: nextTasks, team, receipts: [...nextReceipts] });
+	receipts = nextReceipts;
 	tasks = nextTasks;
 	pending = entries;
 }
@@ -307,16 +357,32 @@ function availableRoles() {
 	return teamView().filter(b => b.defined && !b.removed).map(b => b.role);
 }
 function tickSchedules() {
+	for(const t of tasks) if(["queued","received","running"].includes(t.status)&&t.automation){
+		const permit=autonomyTaskGate(t,team,{roles:availableRoles(),now:now()});
+		if(!permit.ok){
+			const blocked=markAutomationBlocked(t,permit.reason,now());
+			snapshot(pending,tasks.map(x=>x.id===t.id?blocked:x));
+			push("task",blocked);
+			for(const b of bots.values())if(b.role===t.role&&now()-b.lastSeen<30000)deliverCtl(b.sid,{op:"abort"});
+		}
+	}
 	for (const s of team.schedules) {
-		if (s.paused || s.runs >= s.limit || s.nextAt > now()) continue;
-		if (s.after && !tasks.some(t => t.id === s.after && t.status === "done")) continue;
-		if (tasks.some(t => t.scheduleId === s.id && t.status !== "done")) continue;
+		const live=findRole(s.role);
+		const runtimeReady=!!(live && now()-live.lastSeen<30000 && live.state==="idle" && live.ackV1 && live.autonomyV1===1 && live.runtimeModel && !pending.some(e=>e.role===s.role));
+		const permit=admitSchedule({team,schedule:s,tasks,roles:availableRoles(),now:now(),runtimeReady});
+		if(!permit.ok){
+			// Wake only an already owner-authorized due schedule. The schedule is not
+			// dispatched until the newly started Pi reports actual model and guard.
+			if(!runtimeReady&&hostAlive()&&host.lazy&&!members[s.role]?.opening&&(!live||now()-live.lastSeen>=30000)&&
+				admitSchedule({team,schedule:s,tasks,roles:availableRoles(),now:now(),runtimeReady:true}).ok)openMember(s.role);
+			continue;
+		}
 		const previous = team;
 		const priorTasks = tasks;
 		try {
 			const task = changeTask([], { ...s, action: "create" }, null, availableRoles());
-			Object.assign(task, { scheduleId: s.id, projectId: s.projectId });
-			const next = { ...s, runs: s.runs + 1, nextAt: now() + s.minutes * 60000 };
+			Object.assign(task, permit.taskFields);
+			const next = permit.nextSchedule;
 			team = { ...team, schedules: team.schedules.map(x => x === s ? next : x) };
 			const result = send("user", task.role, instruction(team, task), { taskId: task.id }, [], [task, ...tasks]);
 			if (!result.ok) throw Error(result.error);
@@ -341,7 +407,10 @@ if (pending.some(e => !e.msg.id)) {
 	for (const { msg } of pending) msg.id ||= randomUUID();
 	snapshot(pending);
 }
-for (const { role, msg } of pending) hold(role, msg);
+for (const { role, msg, item } of pending) {
+	if (item && !timeline.has(item.seq)) addFeed(item);
+	hold(role, msg);
+}
 
 // An exiting session may still own unread work. Control messages belong to that session only.
 function releaseInbox(bot) {
@@ -361,26 +430,32 @@ function routeHeld(bot) {
 	for (const msg of queued) deliver(bot.sid, msg);
 }
 
-function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
+function send(from, to, text, extra = {}, images = [], nextTasks = tasks, request = null) {
 	to = String(to || "").toLowerCase();
+	const ongoing=findAutomationTask(tasks,to);
+	if(ongoing&&extra.taskId!==ongoing.id)return {ok:false,error:"目标 Bot 有未结束的自动任务，请先验收或取消。"};
 	const candidate = findRole(to);
 	const target = candidate && now() - candidate.lastSeen < 30_000 ? candidate : null;
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
-	const defined = !target && readDef(DEFS, to);
-	const item = addFeed({ kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra });
-	const msg = { taskId: extra.taskId, id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
+	const defined = !target && NAME_RE.test(to) && readDef(DEFS, to);
+	if ((!target && !defined) || members[to]?.removed) return { ok:false, error: `no bot named ${to}` };
+	const item = { seq: ++seq, at: now(), kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra };
+	const msg = { ...(request ? {clientRequestId:request.id} : {}), taskId: extra.taskId, ...(nextTasks.find(t=>t.id===extra.taskId)?.automation?{automationTaskId:extra.taskId}:{}), id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
 	const waiter = target && waiters.find(w => w.sid === target.sid && item.seq > w.since && !w.res.destroyed);
-	if (defined || (target && (!waiter || target.ackV1))) snapshot([...pending, { role: to, msg }], nextTasks);
+	const result = { ok:true, seq:item.seq, id:item.id, delivered:!!target && !waiter, held:!target, status:"accepted" };
+	const nextReceipts = request ? new Map(receipts).set(request.id, { digest:request.digest, result, status:"accepted" }) : receipts;
+	if (defined || (target && (!waiter || target.ackV1))) snapshot([...pending, { role: to, msg, ...(request ? {item} : {}) }], nextTasks, nextReceipts);
 	else if (target && extra.taskId) {
 		Object.assign(nextTasks[0], { ownerSid: target.sid, status: "received" });
-		snapshot(pending, nextTasks);
-	}
+		snapshot(pending, nextTasks, nextReceipts);
+	} else if (request) snapshot(pending, nextTasks, nextReceipts);
+	addFeed(item);
 	if (!target && defined) {
 		hold(to, msg);
 		if (members[to]?.removed || !hostAlive()) addFeed({ kind: "note", text: `${roleLabel({ role: to })} 的会话没开着，消息先留着，它上线后会收到`, tags: [fromBot.role] });
 		else if (!members[to]?.opening) openMember(to);
-		return { ok: true, seq: item.seq, delivered: false, held: true };
+		return result;
 	}
 	if (!target) { addFeed({ kind: "note", text: `没有叫 ${to} 的 bot`, tags: [fromBot.role] }); return { ok: false, error: `no bot named ${to}` }; }
 	if (!waiter) deliver(target.sid, msg);
@@ -396,7 +471,7 @@ function send(from, to, text, extra = {}, images = [], nextTasks = tasks) {
 		clearTimeout(waiter.timer);
 		json(waiter.res, 200, { replies: [withFiles(item)] });
 	}
-	return { ok: true, seq: item.seq, delivered: !waiter };
+	return result;
 }
 
 // ---------- gate ----------
@@ -418,7 +493,7 @@ function runGate(sid, mod, caseName, code) {
 		addFeed({ kind: "gate", gid, title: `门禁 · ${caseName}`, by: b?.role, tags: [b?.role, owner?.role].filter(Boolean), rows: [], status: "run" });
 		// the judge is a clean copy of the committed dv-skills (HEAD), so nothing in a working tree can change it
 		const codeWin = path.resolve(code || path.join(CFG.dvSkills, m.code.replace("{case}", caseName)));
-		if (!fs.existsSync(codeWin)) { const g = feed.find(f => f.gid === gid); if (g) { g.status = "fail"; g.rows = [{ name: "case 文件", r: "bad", detail: "找不到 " + codeWin }]; push("feedUpdate", g); } for (const id of caseRows) Object.assign(p.rows[id], before[id]); pushProgress(); return resolve({ ok: false, text: "case 文件不存在：" + codeWin }); }
+		if (!fs.existsSync(codeWin)) { const g = feed.find(f => f.gid === gid); if (g) { g.status = "fail"; g.rows = [{ name: "case 文件", r: "bad", detail: "找不到 " + codeWin }]; try{timeline.append(g);}catch(e){console.error("Timeline projection degraded:",e.message);} persist(); push("feedUpdate", g); } for (const id of caseRows) Object.assign(p.rows[id], before[id]); pushProgress(); return resolve({ ok: false, text: "case 文件不存在：" + codeWin }); }
 		const wsl = s => s.replace(/^([A-Za-z]):[\\/]/, (_, d) => `/mnt/${d.toLowerCase()}/`).replace(/\\/g, "/");
 		const J = "/tmp/bot-hub/judge", rel = wsl(codeWin);
 		const out = `/tmp/bot-hub/${mod}/${caseName}`;
@@ -450,7 +525,7 @@ function runGate(sid, mod, caseName, code) {
 			p.lastOk = pass;
 			persist();
 			const g = feed.find(f => f.gid === gid);
-			if (g) { g.rows = rows; g.status = pass ? "pass" : "fail"; g.secs = Math.round((now() - t0) / 1000); g.raw = text.slice(-6000); persist(); push("feedUpdate", g); }
+			if (g) { g.rows = rows; g.status = pass ? "pass" : "fail"; g.secs = Math.round((now() - t0) / 1000); g.raw = text.slice(-6000); try{timeline.append(g);}catch(e){console.error("Timeline projection degraded:",e.message);} persist(); push("feedUpdate", g); }
 			pushProgress(); pushBots();
 			resolve({ ok: pass, secs: Math.round((now() - t0) / 1000), text: text.slice(-6000) });
 		});
@@ -484,14 +559,43 @@ const server = http.createServer(async (req, res) => {
 			res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
 			res.write(`event: hello\ndata: {}\n\n`); sse.add(res); req.on("close", () => sse.delete(res)); return;
 		}
-		if (u.pathname === "/api/state") return json(res, 200, { personalMemory: 1, team, tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (u.pathname === "/api/state") return json(res, 200, { personalMemory: 1, team, tasks, bots: teamView(), host: !!hostAlive(), feed: feed.slice(-600), previews:[...bots.values()].filter(b=>b.preview&&now()-b.lastSeen<30000).map(b=>b.preview), todos, progress: progressView(), modules: Object.keys(CFG.modules) });
+		if (req.method === "GET" && ["/api/bot/timeline", "/api/bot/inspector"].includes(u.pathname)) {
+			res.setHeader("cache-control", "no-store");
+			const role = u.searchParams.get("role") || "";
+			const def = NAME_RE.test(role) && readDef(DEFS, role);
+			if (!def || members[role]?.removed) return json(res, 404, { ok:false, error:"Bot 不存在或已移除" });
+			if (u.pathname.endsWith("/timeline")) {
+				const mode = u.searchParams.get("mode") || "chat";
+				if (!["chat","activity"].includes(mode)) return json(res, 400, { ok:false, error:"无效视图" });
+				const before = u.searchParams.has("before") ? Number(u.searchParams.get("before")) : Infinity;
+				if (before !== Infinity && (!Number.isSafeInteger(before) || before < 1)) return json(res, 400, { ok:false, error:"无效游标" });
+				return json(res, 200, {ok:true,role,mode,...timeline.page(role, {before,limit:Number(u.searchParams.get("limit") || 60),mode})});
+			}
+			const section = u.searchParams.get("section") || "";
+			if (!["","memory","lesson","role"].includes(section)) return json(res, 400, {ok:false,error:"无效分类"});
+			const rows = botMemory.change(role, {action:"list"}).rows;
+			const mine = rows.filter(r => r.scope === "private" && r.role === role);
+			const member = members[role];
+			return json(res, 200, {ok:true,role,
+				counts:{memory:mine.filter(r=>r.kind==="memory").length, lesson:mine.filter(r=>r.kind==="lesson").length},
+				updatedAt:{memory:mine.find(r=>r.kind==="memory")?.at || null,lesson:mine.find(r=>r.kind==="lesson")?.at || null},
+				pendingMessages:pending.filter(e=>e.role===role).length,
+				autonomy:autonomyFor(team,role), automation:publicAutomation(findAutomationTask(tasks,role),team,now()), growth:growthSummary(role),
+				sessions:(member?.sessions || []).slice(0,5).map(s=>({sid:s.sid,cwd:s.cwd,connectedAt:s.connectedAt})),
+				...(section === "role" ? {prompt:def.prompt} : {}),
+				...(section === "memory" || section === "lesson" ? {rows:mine.filter(r=>r.kind===section).slice(0,6)} : {})
+			});
+		}
 		// Separate local owner UI from session operations. Never stream private profiles via SSE/state.
 		if (u.pathname === "/api/memory" && req.method === "POST") {
 			res.setHeader("cache-control", "no-store");
 			const b = await body(req);
 			if (!b || typeof b.role !== "string" || !NAME_RE.test(b.role) || !readDef(DEFS, b.role) || members[b.role]?.removed)
 				return json(res, 400, { ok: false, error: "Bot 不存在或已移除" });
-			return json(res, 200, botMemory.change(b.role, b));
+			const result = botMemory.change(b.role, b);
+			if (result.ok && b.action !== "list") push("memoryChanged", { role: b.role });
+			return json(res, 200, result);
 		}
 		if (u.pathname === "/api/bot/memory" && req.method === "POST") {
 			res.setHeader("cache-control", "no-store");
@@ -501,7 +605,9 @@ const server = http.createServer(async (req, res) => {
 				return json(res, 403, { ok: false, error: "会话不可用" });
 			if (b.action === "context") return json(res, 200, { ok: true, role: bot.role,
 				...botMemory.context(bot.role, typeof b.prompt === "string" ? b.prompt : "") });
-			return json(res, 200, botMemory.change(bot.role, b, "bot"));
+			const result = botMemory.change(bot.role, b, "bot");
+			if (result.ok && b.action === "add") push("memoryChanged", { role: bot.role });
+			return json(res, 200, result);
 		}
 		if (u.pathname === "/api/bot/state" && req.method === "POST") {
 			const { sid } = await body(req);
@@ -510,6 +616,35 @@ const server = http.createServer(async (req, res) => {
 			const def = NAME_RE.test(bot.role) && defFor(bot.role);
 			if (!def) return json(res, 200, { ok: false, error: "Bot 定义不存在" });
 			return json(res, 200, { ok: true, ...botState(bot, def, members[bot.role], teamView(), tasks, pending, todos) });
+		}
+		if(u.pathname==="/api/growth/enroll"&&req.method==="POST"){
+			res.setHeader("cache-control","no-store");
+			if(!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"仅 Owner 可注册成长会话"});
+			const {role}=await body(req);
+			return json(res,200,{ok:true,role,key:enrollGrowthWorker(role)});
+		}
+		if (["/api/growth","/api/bot/growth"].includes(u.pathname) && req.method==="POST"){
+			res.setHeader("cache-control","no-store");
+			if(!growth)return json(res,503,{ok:false,error:growthError});
+			if(u.pathname==="/api/growth"&&!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"Owner 成长操作需配置独立授权令牌"});
+			const input=await body(req);
+			if(u.pathname==="/api/bot/growth"){
+				const b=bots.get(input.sid);
+				if(!b||!sameSecret(input.sessionKey,b.growthSessionKey)||!sameSecret(b.growthEnrollment,growthEnrollments.get(b.role)))return json(res,403,{ok:false,error:"成长会话未授权"});
+			}
+			const result=u.pathname==="/api/growth"?growth.owner(input):growth.session(input.sid,input.request);
+			return json(res,result.ok?200:400,result);
+		}
+		if (u.pathname === "/api/autonomy/guard" && req.method === "POST") {
+			const input=await body(req),bot=bots.get(input.sid);
+			if(!bot||now()-bot.lastSeen>=30000||!readDef(DEFS,bot.role)||members[bot.role]?.removed)return json(res,403,{ok:false,error:"会话不可用"});
+			const task=findAutomationTask(tasks,bot.role);
+			if(input.action==="status")return json(res,200,{ok:true,automation:publicAutomation(task,team,now())});
+			if(input.action!=="tool")return json(res,400,{ok:false,error:"无效操作"});
+			if(input.automationTaskId&&task?.id!==input.automationTaskId)return json(res,403,{ok:false,reason:"原自动任务已结束"});
+			const guard=reserveTool(task,team,{role:bot.role,tool:input.tool,input:input.input,roles:availableRoles(),now:now()});
+			if(guard.task)snapshot(pending,tasks.map(t=>t.id===guard.task.id?guard.task:t));
+			return json(res,200,{ok:guard.ok,reason:guard.reason});
 		}
 		if (u.pathname === "/api/interrupt" && req.method === "POST") {
 			const { sid } = await body(req);
@@ -542,8 +677,19 @@ const server = http.createServer(async (req, res) => {
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
 			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30_000)) return json(res, 400, { error: "请重新连接 Bot" });
 			const actor = bot ? bot.role : null;
+			if(input.action==="cancel"){
+				const old=tasks.find(t=>t.id===input.id);
+				if(actor||!old?.automation||old.status==="done"||old.revision!==input.revision)return json(res,400,{ok:false,error:"仅 Owner 可取消当前自动任务"});
+				const task={...old,status:"done",cancelledAt:now(),revision:old.revision+1,updatedAt:now(),history:[...old.history,{status:"cancelled",at:now(),checkpoint:old.checkpoint}]};
+				const cancelled=new Set(pending.filter(e=>e.msg.taskId===task.id).map(e=>e.msg.id));
+				snapshot(pending.filter(e=>!cancelled.has(e.msg.id)),tasks.map(t=>t.id===task.id?task:t));
+				for(const [sid,q] of inbox)inbox.set(sid,q.filter(m=>!cancelled.has(m.id)));
+				for(const [role,q] of held)held.set(role,q.filter(m=>!cancelled.has(m.id)));
+				for(const b of bots.values())if(b.role===task.role&&now()-b.lastSeen<30000)deliverCtl(b.sid,{op:"abort"});
+				push("task",task);return json(res,200,{ok:true,task});
+			}
 			if (input.action === "list") return json(res, 200, { ok: true,
-				tasks: tasks.filter(t => (!bot || t.role === actor || (actor === "boss" && t.parentId)) && (input.id ? t.id === input.id : t.status !== "done")) });
+				tasks: tasks.filter(t => (!bot || t.role === actor || (actor === "boss" && tasks.some(parent=>parent.id===t.parentId && parent.role===actor))) && (input.id ? t.id === input.id : t.status !== "done")) });
 			const dispatch = ["create", "resume", "delegate"].includes(input.action);
 			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
 			let task;
@@ -553,6 +699,7 @@ const server = http.createServer(async (req, res) => {
 					if (actor !== "boss" || parent?.role !== actor || parent.ownerSid !== bot.sid ||
 						parent.status !== "running" || parent.revision !== input.revision || input.role === actor)
 						throw Error("主管仅可拆分自己正在执行的最新任务");
+					checkDelegation(team,parent,input.role);
 					const children = tasks.filter(t => t.parentId === parent.id);
 					if (children.length >= 8 || children.some(t => t.role === input.role && t.goal === input.goal?.trim()))
 						throw Error("重复委派或已达到 8 个子任务上限");
@@ -560,7 +707,15 @@ const server = http.createServer(async (req, res) => {
 					Object.assign(task, { parentId: parent.id, projectId: parent.projectId });
 				} else task = changeTask(tasks, input, actor, roles);
 				if (input.action === "create") task.projectId = input.projectId || undefined;
-				if (dispatch) scope(team, task.projectId, task.role);
+				if (dispatch) {
+					scope(team,task.projectId,task.role);
+					if(task.automation) {
+						const permit=autonomyTaskGate(task,team,{roles,resume:true});if(!permit.ok)throw Error(permit.reason);
+					} else {if(findAutomationTask(tasks,task.role))throw Error("此 Bot 有未结束的自动任务，请先验收或取消");checkManualTask(team,task);}
+				}
+				if(bot&&task.automation&&["running","review"].includes(input.action)){
+					const permit=autonomyTaskGate({...task,status:"running",automation:{...task.automation,usedToolCalls:Math.max(0,task.automation.usedToolCalls-1)}},team,{roles:availableRoles()});if(!permit.ok)throw Error(permit.reason);
+				}
 				if (["review", "accept"].includes(input.action) && tasks.some(t => t.parentId === task.id && !["review","done"].includes(t.status)))
 					throw Error("仍有子任务未交付");
 				if (input.action === "resume" && tasks.some(t => t.id === task.parentId && t.status === "done"))
@@ -596,7 +751,14 @@ const server = http.createServer(async (req, res) => {
 			let prompt = ""; try { prompt = fs.readFileSync(path.join(DEFAULTS, "worker.md"), "utf8"); } catch {}
 			return json(res, 200, { ok: true, def: { name: n, prompt, tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], skills: [] }, fresh: true });
 		}
-		if (u.pathname === "/api/catalog") { const c = catalog || { tools: [], skills: [], models: [] }; const have = new Set(c.skills.map(x => x.name)); return json(res, 200, { ok: true, ...c, skills: [...c.skills, ...hubSkills().filter(x => !have.has(x.name)).map(x => ({ name: x.name, description: x.description, extra: true, from: x.dir }))] }); }
+		if (u.pathname === "/api/catalog") {
+			const c=catalog||{tools:[],skills:[],models:[]},role=u.searchParams.get("role")||"";
+			const have=new Set(c.skills.map(x=>x.name));
+			const extras=hubSkills().filter(x=>!have.has(x.name)).map(x=>({name:x.name,description:x.description,extra:true,from:x.dir}));
+			for(const x of extras)have.add(x.name);
+			const generated=(growth?.activeSkills(role)||[]).filter(x=>!have.has(x.name)).map(x=>({name:x.name,description:x.description,extra:true,from:"已审核的当前 Bot Skill · v"+x.version}));
+			return json(res,200,{ok:true,...c,skills:[...c.skills,...extras,...generated]});
+		}
 		if (u.pathname === "/api/bot/create" && req.method === "POST") { const b = await body(req); return json(res, 200, createBot(cleanDef(b), "你")); }
 		if (u.pathname === "/api/bot/update" && req.method === "POST") { const b = await body(req); const d = cleanDef(b); for (const k of Object.keys(d)) if (b[k] === undefined) delete d[k]; d.name = String(b.name || "").toLowerCase(); return json(res, 200, updateBot(d, "你")); }
 		if (u.pathname === "/api/bot/remove" && req.method === "POST") { const b = await body(req); return json(res, 200, removeBot(String(b.name || ""), "你")); }
@@ -605,6 +767,12 @@ const server = http.createServer(async (req, res) => {
 		if (u.pathname === "/api/bot/request" && req.method === "POST") {
 			const b = await body(req); const bot = bots.get(b.sid);
 			const op = b.op; const d = cleanDef(b.def || {});
+			const authority = readDef(DEFS, bot?.role);
+			if (!bot || bot.role !== "boss" || now()-bot.lastSeen >= 30000 || members[bot.role]?.removed ||
+				!["create","update","remove"].includes(op) || !authority?.tools?.includes(op+"_bot") ||
+				(bot.tools && !bot.tools.some(t=>t.name===op+"_bot")))
+				return json(res,403,{ok:false,error:"当前 Bot 没有申请配置变更的权限"});
+			if(d.name===bot.role) return json(res,403,{ok:false,error:"主管不能自行变更或提升自己的权限"});
 			delete d.goal; // long-term goals are edited by the person
 			if (op === "create") { const err = defError(d, true); if (err) return json(res, 200, { ok: false, error: err }); }
 			else if (!readDef(DEFS, d.name)) return json(res, 200, { ok: false, error: `没有 ${d.name}` });
@@ -623,10 +791,10 @@ const server = http.createServer(async (req, res) => {
 		// the pi window that ran /bot on
 		if (u.pathname === "/api/host/hello" && req.method === "POST") {
 			const b = await body(req); const first = !hostAlive() || host.sid !== b.sid;
-			host = { sid: b.sid, lastSeen: now() }; if (b.catalog) catalog = b.catalog;
+			host = { sid: b.sid, lastSeen: now(), lazy:b.lazy===true }; if (b.catalog) catalog = b.catalog;
 			seedDefs();
 			// bring back every member that is not removed (the supervisor first)
-			const want = first ? listDefs(DEFS).filter(d => !members[d.name]?.removed).sort((a, b2) => (a.name === "boss" ? -1 : b2.name === "boss" ? 1 : 0)) : [];
+			const want = first ? listDefs(DEFS).filter(d => !members[d.name]?.removed && (!host.lazy||pending.some(e=>e.role===d.name))).sort((a, b2) => (a.name === "boss" ? -1 : b2.name === "boss" ? 1 : 0)) : [];
 			for (const d of want) { const m = members[d.name] ||= {}; const live = findRole(d.name); if (live && now() - live.lastSeen < 30_000) continue; m.opening = true; hostQueue.push({ op: "open", name: d.name, sessionFile: m.sessionFile || "" }); }
 			persist(); pushBots(); push("host", { alive: true });
 			return json(res, 200, { ok: true, opened: want.map(d => d.name) });
@@ -655,13 +823,19 @@ const server = http.createServer(async (req, res) => {
 			for (const other of bots.values()) {
 				if (other.role === fresh.role && now() - other.lastSeen >= 30_000) releaseInbox(other);
 			}
+			if (old.growthSessionKey&&!sameSecret(b.growthSessionKey,old.growthSessionKey)) return json(res,403,{ok:false,error:"会话凭据不符"});
 			if (old.role && old.role !== fresh.role) {
 				fresh.waiting = false;
 				releaseInbox(old);
 				fresh.sessionFile = b.sessionFile;
 				fresh.cwd = b.cwd;
 			}
-			fresh.ackV1 = b.ackV1 === true;
+			fresh.ackV1 = b.ackV1 === true; fresh.autonomyV1=b.autonomyV1===1?1:0;
+			fresh.growthEnrollment=sameSecret(b.growthEnrollment,growthEnrollments.get(fresh.role))?b.growthEnrollment:null;
+			// Exposed SID is not a growth credential. Preserve the key on reconnect;
+			// a session with only the SID cannot replace it.
+			if(!old.growthSessionKey && typeof b.growthSessionKey==="string" && b.growthSessionKey.length>=32 && b.growthSessionKey.length<=128)fresh.growthSessionKey=b.growthSessionKey;
+			else if(old.growthSessionKey)fresh.growthSessionKey=old.growthSessionKey;
 			for (const msg of inbox.get(b.sid) || []) offered.delete(msg);
 			bots.set(b.sid, fresh);
 			if (NAME_RE.test(fresh.role) && typeof fresh.sid === "string" && fresh.sid) {
@@ -680,7 +854,7 @@ const server = http.createServer(async (req, res) => {
 			const b = await body(req); const x = bots.get(b.sid);
 			if (x) {
 				releaseInbox(x);
-				x.lastSeen = 0; x.state = "idle"; x.waiting = false;
+				x.lastSeen = 0; x.state = "idle"; x.waiting = false; if(x.preview){push("delta",{...x.preview,done:true});x.preview=null;}
 				routeHeld(findRole(x.role));
 				addFeed({ kind: "note", text: `${roleLabel(x)} 下线`, tags: [x.role] });
 				pushBots();
@@ -693,7 +867,17 @@ const server = http.createServer(async (req, res) => {
 			b.lastSeen = now();
 			if (ev.type === "state") { b.state = ev.state; b.detail = ev.detail || ""; if (ev.task !== undefined) b.task = ev.task; pushBots(); }
 			else if (ev.type === "tool") addFeed({ kind: "act", by: b.role, text: ev.text, err: !!ev.err, tags: [b.role] });
-			else if (ev.type === "text") addFeed({ kind: "say", from: b.role, fromLabel: roleLabel(b), text: ev.text, tags: [b.role] });
+			else if(ev.type==="delta"){
+				if(typeof ev.streamId==="string"&&!(b.endedStreams||[]).includes(ev.streamId)&&Number.isSafeInteger(ev.n)&&
+					(b.preview?.streamId!==ev.streamId||ev.n>b.preview.n)){
+					b.preview={role:b.role,sid:b.sid,streamId:ev.streamId,n:ev.n,text:String(ev.text||"").slice(0,6001)};
+					push("delta",b.preview);
+				}
+			}
+			else if (ev.type === "text") {
+				if(ev.streamId){b.endedStreams=[...(b.endedStreams||[]),ev.streamId].slice(-20);if(b.preview?.streamId===ev.streamId)b.preview=null;push("delta",{role:b.role,sid:b.sid,streamId:ev.streamId,done:true});}
+				if(ev.text)addFeed({ kind:"say",from:b.role,fromLabel:roleLabel(b),text:ev.text,tags:[b.role] });
+			}
 			else if (ev.type === "tools") { b.runtimeModel = ev.model; b.tools = ev.tools || []; pushBots(); }
 			else if (ev.type === "user") addFeed({ kind: "msg", from: "user", fromLabel: "你", via: "pi", to: b.role, toLabel: roleLabel(b), text: ev.text });
 			return json(res, 200, { ok: true });
@@ -722,19 +906,33 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/send" && req.method === "POST") {
 			const b = await body(req);
+			let request = null;
+			if (b.clientRequestId !== undefined) {
+				if (typeof b.clientRequestId!=="string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(b.clientRequestId) || (b.from && b.from !== "user") || typeof b.to !== "string")
+					return json(res, 400, {ok:false,error:"无效的发送请求"});
+				const digest = createHash("sha256").update(JSON.stringify([b.to,b.text||"",b.images||[],!!b.personalChat])).digest("hex");
+				request = {id:b.clientRequestId,digest};
+				const old = receipts.get(request.id);
+				if (old) return json(res, old.digest === digest ? 200 : 409, old.digest === digest ?
+					{...old.result,status:old.status,duplicate:true} : {ok:false,error:"请求标识已用于另一条消息"});
+			}
 			if (b.from === "user" && b.personalChat === true && !b.images?.length) {
-				const request = memoryRequest(b.text);
-				if (request) {
+				const memoryAction = memoryRequest(b.text);
+				if (memoryAction) {
 					if (typeof b.to !== "string" || !NAME_RE.test(b.to) || !readDef(DEFS, b.to) || members[b.to]?.removed)
 						return json(res, 400, { ok: false, error: "Bot 不存在或已移除" });
 					// Do not copy a personal memory command into the team feed, transcript or pending queue.
-					const result = request.action === "list" ? { ok: true, open: true } : botMemory.change(b.to, request);
+					const result = botMemory.chat(b.to,memoryAction,request);
+					if (result.ok && memoryAction.action !== "list") push("memoryChanged", { role: b.to });
 					return json(res, 200, { ...result, memory: true });
 				}
 			}
+			if (request && findAutomationTask(tasks,b.to)) return json(res,409,{ok:false,error:"该 Bot 有未结束的自动任务；请先验收或取消，避免新消息被误执行"});
+			if (request && (!NAME_RE.test(b.to) || !readDef(DEFS,b.to) || members[b.to]?.removed)) return json(res,400,{ok:false,error:"Bot 不存在或已移除"});
+			if (request && botMemory.hasRequest(request.id)) return json(res,409,{ok:false,error:"请求标识已用于记忆操作"});
 			let imgs = [];
 			try { imgs = saveImages(b.images); } catch (e) { return json(res, 200, { ok: false, error: String(e.message) }); }
-			return json(res, 200, send(b.from || "user", b.to, b.text || "", {}, imgs));
+			return json(res, 200, send(b.from || "user", b.to, b.text || "", {}, imgs, tasks, request));
 		}
 		if (u.pathname === "/api/wait") {
 			const sid = u.searchParams.get("sid"); const b = bots.get(sid);
@@ -794,7 +992,7 @@ const server = http.createServer(async (req, res) => {
 			const r = send("user", t.from, text, { todo: t.id }, imgs);
 			return json(res, 200, { ok: true, sent: r });
 		}
-		if (u.pathname === "/api/reset" && req.method === "POST") { feed = []; todos = []; progress = {}; persist(); push("reload", {}); return json(res, 200, { ok: true }); }
+		if (u.pathname === "/api/reset" && req.method === "POST") { timeline.clear(); feed = []; todos = []; progress = {}; save("feed.json", feed); persist(); push("reload", {}); return json(res, 200, { ok: true }); }
 		json(res, 404, { error: "not found" });
 	} catch (e) { json(res, 500, { error: String(e?.message || e) }); }
 });

@@ -17,22 +17,130 @@ const ICONS = {
 };
 const ic = (k, w = 18) => `<svg width="${w}" height="${w}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.7"><path d="${ICONS[k] || ICONS.page}"/></svg>`;
 const COLORS = ['#fe8341', '#4e91ef', '#a280ef', '#51b98b', '#ed629d', '#f5b238', '#535562', '#ea5852'];
-const FIXED_TOOLS = ['bot_state', 'remember_private', 'task_progress', 'project_room', 'send_to_bot', 'tell_user', 'wait_reply', 'ask_human'];
+const FIXED_TOOLS = ['bot_state', 'remember_private', 'super_growth', 'task_progress', 'project_room', 'send_to_bot', 'tell_user', 'wait_reply', 'ask_human'];
 const BASIC_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'];
+const BOT_OPTIONAL_TOOLS=['run_gate','create_bot','update_bot','remove_bot','list_bots'];
+function classifyTool(t) {
+  const n=t.name||'', src=String(t.source||'');
+  if(/^mcp__[^_].*__/.test(n)||/^mcp(?:[: /-]|$)/i.test(src)) return 'mcp';
+  if(FIXED_TOOLS.includes(n)||BOT_OPTIONAL_TOOLS.includes(n)) return 'bot';
+  if(BASIC_TOOLS.includes(n)||/^builtin$/i.test(src)) return 'native';
+  return 'extension';
+}
+const RESOURCE_LABELS={native:'Pi 原生工具',bot:'Pi Bots 内建能力',extension:'扩展与自定义工具',mcp:'MCP 服务'};
+function mcpService(t) { return t.name?.startsWith('mcp__') ? t.name.split('__')[1] : String(t.source||'').replace(/^mcp[ :/-]*/i,'')||'服务名未上报'; }
+function toolState(b,t) {
+  const active=b.activeTools?.some(x=>x.name===t.name);
+  if(b.alive&&active)return '本会话已启用';
+  if(!b.alive&&active)return '离线 · 上次启用';
+  if(FIXED_TOOLS.includes(t.name))return '常驻能力 · 运行待确认';
+  if(Array.isArray(b.tools))return b.tools.includes(t.name)?'已配置 · 待实际加载':'未配置';
+  return '跟随 Pi · 实际未知';
+}
+
 const DEFAULT_PROMPT = '你是一位可靠、细心的私人助理。用中文自然沟通，先理解我的目标再开始工作。需要外部发送、删除文件或修改权限时先征求我的确认。从工作中积累可复用的经验。';
 
 let S = { personalMemory: 0, bots: [], feed: [], todos: [], tasks: [], team: { projects: [], schedules: [] }, host: false, progress: {} };
 let currentRole = localStorage.getItem('pi-bots-role') || '';
-let openWork = localStorage.getItem('pi-bots-panel') !== 'closed';
-let query = '', connected = false, sending = false;
-let drafts = {}, attachments = {}, memoryCounts = {}, toastItems = [], stateReady = false;
+let openWork = matchMedia('(min-width:1101px)').matches && localStorage.getItem('pi-bots-panel') !== 'closed';
+let rosterOpen = false, timelineMode = 'chat', inspectorTab = 'overview';
+let query = '', connected = false;
+const sendingRoles = new Set(), notices = new Map(), outbox = new Map();
+let outboxReady = false;
+// Use IndexedDB so pending images survive browser reloads without localStorage size limits.
+const outboxDB = new Promise((resolve,reject) => {
+  const req = indexedDB.open('pi-bots-outbox-v1',1);
+  req.onupgradeneeded = () => req.result.createObjectStore('messages',{keyPath:'to'});
+  req.onsuccess = () => resolve(req.result);
+  req.onerror = () => reject(req.error);
+});
+async function outboxOp(method, value) {
+  const db=await outboxDB;
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('messages',method==='getAll'?'readonly':'readwrite');
+    const request=tx.objectStore('messages')[method](value);
+    tx.oncomplete=()=>resolve(request.result);
+    tx.onerror=()=>reject(tx.error);
+    tx.onabort=()=>reject(tx.error);
+  });
+}
+function pendingNotice(role) {
+  if (!outbox.has(role) || sendingRoles.has(role)) return;
+  notices.set(role,['上一条发送结果尚未确认。<button type="button" data-retry-send>重新确认发送</button>（使用相同请求标识，不重复排队）',true]);
+  if (currentRole===role) showNotice(...notices.get(role));
+}
+outboxOp('getAll').then(rows=>{
+  for(const row of rows){outbox.set(row.to,row);pendingNotice(row.to);}
+  outboxReady=true;updateSendState();
+}).catch(()=>{outboxReady=false;showNotice('本地发送恢复存储不可用，请允许浏览器存储后刷新。',true);});
+let drafts = {}, attachments = {}, memoryCounts = {}, stateReady = false;
+try { drafts = JSON.parse(sessionStorage.getItem('pi-bots-drafts') || '{}') || {}; } catch {}
+const saveDraft = (role, value) => { if (!role) return; drafts[role] = value; try { sessionStorage.setItem('pi-bots-drafts', JSON.stringify(drafts)); } catch {} };
+const livePreviews=new Map();
+const histories = new Map(), inspectors = new Map(), inspectorEpoch = new Map();
+function roleEvent(it, role) { return it.from === role || it.to === role || it.by === role || it.tags?.includes(role); }
+function directChat(it, role) { return !it.taskId && (it.kind === 'say' && it.from === role || it.kind === 'msg' && (it.from === 'user' && it.to === role || it.from === role && it.to === 'user')); }
+function history(role, mode = timelineMode) {
+  const key = role + ':' + mode;
+  if (!histories.has(key)) histories.set(key, { items:new Map(), loaded:false, loading:false, nextBefore:null, error:'' });
+  return histories.get(key);
+}
+function eventsFor(role, mode = timelineMode) {
+  const h = history(role, mode);
+  const fallback = h.loaded ? [] : S.feed.filter(it => mode === 'chat' ? directChat(it,role) : roleEvent(it,role));
+  return [...new Map([...fallback, ...h.items.values()].map(it=>[it.seq,it])).values()].sort((a,b)=>a.seq-b.seq);
+}
+async function loadTimeline(role, mode = timelineMode, older = false) {
+  if (!role) return;
+  const h = history(role, mode);
+  if (h.loading || (older && h.nextBefore === null)) return;
+  h.loading = true; h.error = '';
+  const active = () => role === currentRole && mode === timelineMode && history(role,mode) === h;
+  const box = $('messages'), prior = older && active() ? [box.scrollHeight,box.scrollTop] : null;
+  if (active() && !h.loaded) $('historyHint').textContent = '读取记录…';
+  try {
+    const params = new URLSearchParams({role,mode,limit:'60'});
+    if (older) params.set('before', String(h.nextBefore));
+    const r = await fetch('/api/bot/timeline?' + params, {cache:'no-store'}).then(r => r.json());
+    if (!r.ok || r.role !== role || r.mode !== mode) throw Error(r.error || '无法读取记录');
+    for (const it of r.items) if (!h.items.has(it.seq) || older) h.items.set(it.seq,it);
+    if (!h.loaded || older) h.nextBefore = r.nextBefore;
+    h.loaded = true;
+  } catch(e) { h.error = e.message || '暂时无法读取记录'; }
+  finally {
+    h.loading = false;
+    if (active()) {
+      renderStream(!older && !h.error && active());
+      if (prior) requestAnimationFrame(() => { box.scrollTop = prior[1] + box.scrollHeight - prior[0]; });
+    }
+  }
+}
+function keepEvent(it) {
+  if (!it?.seq) return;
+  for (const b of S.bots) {
+    if (!roleEvent(it,b.role)) continue;
+    history(b.role,'activity').items.set(it.seq,it);
+    if (directChat(it,b.role)) {
+      history(b.role,'chat').items.set(it.seq,it);
+      if ((b.lastMessage?.seq || 0) <= it.seq) b.lastMessage = {seq:it.seq,at:it.at,text:it.text,from:it.from,images:it.images?.length || 0};
+    }
+  }
+}
+function paintDrawers() {
+  const narrow = matchMedia('(max-width:760px)').matches;
+  $('app').classList.toggle('show-roster', rosterOpen && narrow);
+  $('app').classList.toggle('show-inspector', openWork && matchMedia('(max-width:1100px)').matches);
+  $('drawerShade').hidden = !(rosterOpen && narrow || openWork && matchMedia('(max-width:1100px)').matches);
+  $('openRoster').setAttribute('aria-expanded', String(rosterOpen));
+}
+
 let CAT = null, ED = null, setup = null;
 
-async function post(url, body) {
+async function post(url, body, timeout=30000) {
   try {
-    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-    return await r.json();
-  } catch (e) { return { ok: false, error: '无法连接 Pi Bots：' + (e.message || '网络错误') }; }
+    const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal:AbortSignal.timeout(timeout) });
+    const data=await r.json(); return r.status>=500 ? {...data,ok:false,uncertain:true} : data;
+  } catch (e) { return { ok: false, uncertain:true, error: '无法连接 Pi Bots：' + (e.message || '网络错误') }; }
 }
 const botOrder = role => ({ boss: 0, neo: 1, echo: 2 }[role] ?? 10);
 const botList = () => S.bots.filter(b => b.defined && !b.removed).sort((a, b) => botOrder(a.role) - botOrder(b.role) || (a.label || a.role).localeCompare(b.label || b.role));
@@ -78,39 +186,26 @@ function shortWhen(t) {
 
 function conversation(role) {
   if (!role) return [];
-  const items = S.feed.filter(it => !it.taskId && (
-    (it.kind === 'msg' && it.from === 'user' && it.to === role) ||
-    (it.kind === 'msg' && it.from === role && it.to === 'user') ||
-    (it.kind === 'say' && it.from === role)));
+  const items = eventsFor(role,'chat').filter(it=>directChat(it,role));
   const out = [];
-  let started = false, hasFinal = false, lastSay = null;
-  const flush = () => {
-    if (started && !hasFinal && lastSay) out.push(lastSay);
-    started = false; hasFinal = false; lastSay = null;
-  };
   for (const it of items) {
-    if (it.kind === 'msg' && it.from === 'user') {
-      flush(); started = true;
-      out.push({ key: it.id || 'f' + it.seq, seq: it.seq, at: it.at, from: 'user', text: it.text || '', images: it.images || [] });
-    } else if (it.kind === 'msg' && it.from === role) {
-      started = true; hasFinal = true;
-      out.push({ key: it.id || 'f' + it.seq, seq: it.seq, at: it.at, from: role, text: it.text || it.title || '', images: it.images || [] });
-    } else if (it.kind === 'say') {
-      started = true;
-      lastSay = { key: 's' + it.seq, seq: it.seq, at: it.at, from: role, text: it.text || '', images: [] };
-      // Keep ordering: this is committed only if its turn has no richer final reply.
-    }
+    const user = it.kind === 'msg' && it.from === 'user';
+    const message = {key:it.id || 'f'+it.seq, seq:it.seq, at:it.at, from:user?'user':role, text:it.text || it.title || '', images:it.images || [], channel:it.kind};
+    // Suppress only an identical adjacent assistant output, not distinct intermediate reports.
+    if (!user && out.at(-1)?.from === role && out.at(-1).text.trim() === message.text.trim() && (!message.images.length && !out.at(-1).images.length)) continue;
+    out.push(message);
   }
-  flush();
   return out;
 }
 function previewText(text) { return String(text || '').replace(/```[\s\S]*?```/g, '代码').replace(/[#>*_`|~-]+/g, ' ').replace(/\s+/g, ' ').trim(); }
 function statusText(b) {
-  if (!b?.alive) return b?.opening ? '正在打开' : '未打开';
-  return ({ idle: '在线', working: '思考中', tool: '执行中', waiting: '等回复' })[b.state] || '在线';
+  if (!b?.alive) return b?.opening ? '连接中' : '离线';
+  if (b.runtimeModel === null) return '待配置模型';
+  if (b.waiting) return '等回复';
+  return ({ idle: '在线', working: '处理中', tool: '执行中', waiting: '等回复' })[b.state] || '在线';
 }
 function modelText(b) {
-  const m = b?.model || b?.runtimeModel || '';
+  const m = b?.runtimeModel || b?.model || '';
   if (!m) return '跟随 Pi';
   return m.split('/').pop();
 }
@@ -122,17 +217,15 @@ function renderContacts() {
   if (!S.host) html += `<div class="hostoff">Pi 窗口尚未连接 Pi Bots。在 Pi 中打开 Pi Bots 后，Bot 会话才会启动。<br><small>可以发消息，连接后会投递。</small></div>`;
   const list = botList().filter(b => {
     if (!q) return true;
-    const msgs = conversation(b.role);
-    const last = msgs.at(-1)?.text || '';
+    const last = b.lastMessage?.text || conversation(b.role).at(-1)?.text || '';
     return (b.label + ' ' + b.role + ' ' + last).toLowerCase().includes(q);
   });
   html += list.map(b => {
-    const msgs = conversation(b.role);
-    const last = msgs.at(-1);
-    const preview = last ? previewText(last.text) || (last.images.length ? '图片' : '') : '还没有消息';
+    const last = b.lastMessage || conversation(b.role).at(-1);
+    const preview = last ? previewText(last.text) || ((Array.isArray(last.images) ? last.images.length : last.images) ? '图片' : '') : '还没有消息';
     const cls = b.role === currentRole ? ' sel' : '';
     return `<button class="who${cls}" data-role="${esc(b.role)}" title="${esc(b.label || b.role)} · ${esc(b.note || '')} · ${esc(statusText(b))}">
-      ${face(b)}<div><div class="line"><b class="cut">${esc(b.label || name(b.role))}</b><time class="push">${last ? esc(shortWhen(last.at)) : ''}</time></div><small class="cut">${esc(preview)}</small></div></button>`;
+      <span class="botAvatar ${b.alive ? b.state === 'idle' ? 'online' : 'busy' : 'offline'}">${face(b)}</span><div><div class="line"><b class="cut">${esc(b.label || name(b.role))}</b><time class="push">${last ? esc(shortWhen(last.at)) : ''}</time></div><small class="cut">${esc(preview)}</small><span class="rosterState">${esc(statusText(b))}</span></div></button>`;
   }).join('');
   if (!list.length) html += `<div class="emptyList">${q ? '没有匹配的会话' : '还没有 Bot，点击右上角 ＋ 新建。'}</div>`;
   $('contacts').innerHTML = html;
@@ -140,15 +233,17 @@ function renderContacts() {
   $('spaceBadge').hidden = !pending; $('spaceBadge').textContent = pending;
 }
 function selectBot(role, focus = false) {
-  if (role === currentRole) { if (focus) $('text').focus(); return; }
-  if (currentRole) drafts[currentRole] = $('text').value;
-  currentRole = role;
+  if (role === currentRole) { rosterOpen=false; paintDrawers(); if (focus) $('text').focus(); return; }
+  if (currentRole) saveDraft(currentRole,$('text').value);
+  currentRole = role; timelineMode='chat'; inspectorTab='overview'; rosterOpen=false;
   localStorage.setItem('pi-bots-role', role);
   $('query').value = ''; query = '';
   $('text').value = drafts[currentRole] || '';
   clearNotice(); renderAll(true);
+  if (notices.has(role)) showNotice(...notices.get(role));
+  pendingNotice(role);
   if (focus) $('text').focus();
-  loadMemoryCount(role);
+  loadTimeline(role); loadMemoryCount(role);
 }
 
 /* ---------- chat ---------- */
@@ -165,6 +260,7 @@ function renderHeader() {
     return;
   }
   $('name').disabled = false;
+  $('chatStatus').textContent = statusText(b) + (b.alive && b.detail && b.state === 'tool' ? ' · ' + b.detail : '');
   $('name').innerHTML = `${face(b, 25)}<b class="cut">${esc(b.label || name(b.role))}</b>`;
   $('openPanel').hidden = openWork; $('openPanel').innerHTML = ic('panel', 19); $('openPanel').setAttribute('aria-expanded', String(openWork));
   $('text').disabled = false;
@@ -172,75 +268,141 @@ function renderHeader() {
   if (document.activeElement !== $('text')) $('text').value = drafts[currentRole] || '';
   resizeText(); updateSendState();
 }
+function renderWorkline() {
+  const b=getBot(currentRole), el=$('workline');
+  if(!b){el.hidden=true;return;}
+  const last=[...S.feed].reverse().find(it=>roleEvent(it,currentRole)&&(it.kind==='act'||it.kind==='gate'||it.taskId||it.kind==='msg'&&it.from!=='user'&&it.to!=='user'));
+  const current=b.alive&&b.state!=='idle' ? statusText(b)+(b.detail?' · '+b.detail:'') : '';
+  const recent=last ? last.kind==='msg' ? '协作 · '+name(last.from)+' → '+name(last.to) : last.kind==='act' ? String(last.text||'') : last.kind==='gate' ? '验收 · '+String(last.status||'') : '任务已派发' : '';
+  if(!current&&!recent){el.hidden=true;return;}
+  el.hidden=false;
+  el.innerHTML='<span class="pulseDot '+(current?'':'quiet')+'"></span><span class="cut">'+esc(current||'最近工作 · '+recent)+'</span>'+(recent&&current&&recent!==current?'<details class="workDetail"><summary>详情</summary><span>'+esc(recent)+'</span></details>':'');
+}
+function renderPreview() {
+  const box=$('messages'),stream=$('stream'); if(!stream)return;
+  const stick=box.scrollHeight-box.scrollTop-box.clientHeight<170;
+  let row=stream.querySelector('[data-stream-preview]');
+  const p=livePreviews.get(currentRole);
+  if(!p){row?.remove();return;}
+  if(!row){row=document.createElement('div');row.className='msg bot';row.dataset.streamPreview='';row.style.whiteSpace='pre-wrap';stream.appendChild(row);}
+  row.textContent=p.text||'';
+  if(stick)requestAnimationFrame(()=>{box.scrollTop=box.scrollHeight;});
+}
 function renderStream(forceStick = false) {
-  const b = getBot(currentRole);
-  const box = $('messages');
+  const b = getBot(currentRole), box = $('messages');
   const stick = forceStick || box.scrollHeight - box.scrollTop - box.clientHeight < 170;
+  renderWorkline();
   if (!b) {
-    $('stream').innerHTML = `<div class="empty">${ic('person', 40)}<strong>还没有可聊天的 Bot</strong><span>先建一个头像和名字，直接开始聊天。</span>${act('new', '＋ 新建 Bot', 'emptyAction')}</div>`;
-    $('composer').hidden = true; return;
+    $('stream').innerHTML = '<div class="empty">'+ic('person',40)+'<strong>还没有可聊天的 Bot</strong>'+act('new','＋ 新建 Bot','emptyAction')+'</div>';
+    $('composer').hidden = true; $('historyHint').textContent=''; $('chatStatus').textContent=''; return;
   }
   $('composer').hidden = false;
-  const msgs = conversation(b.role);
-  if (!msgs.length) {
-    $('stream').innerHTML = `<div class="empty">${face(b, 56)}<strong>${esc(b.label || name(b.role))}</strong><span>发一条消息，开始合作。</span></div>`;
-  } else {
-    let lastAt = 0, html = '';
+  const h=history(b.role), msgs=conversation(b.role);
+  $('historyHint').textContent = h.error ? '记录读取失败' : h.loaded ? '本地历史' : '读取记录…';
+  let html = h.error ? '<div class="historyControl">'+esc(h.error)+' '+act('history-retry','重试','light')+'</div>' : '';
+  if (h.nextBefore !== null) html += '<div class="historyControl">'+act('older',h.loading?'正在读取…':'加载更早记录','light')+'</div>';
+  if (!msgs.length) html += '<div class="empty">'+face(b,56)+'<strong>'+esc(b.label||name(b.role))+'</strong><span>'+'发一条消息，开始合作。'+'</span></div>';
+  else {
+    let lastAt = 0;
     for (const m of msgs) {
-      if (!lastAt || !sameDay(lastAt, m.at) || m.at - lastAt > 30 * 60_000) {
-        html += `<div class="date">${esc(dateLabel(m.at))}</div>`;
-        lastAt = m.at;
-      }
-      if (m.from === 'user') {
-        html += `<div class="msg user">${esc(m.text)}${renderImages(m.images)}</div>`;
-      } else {
-        const body = m.text ? renderMD(m.text) : '';
-        html += `<div class="msg bot">${body ? `<div class="md">${body}</div>` : ''}${renderImages(m.images)}</div>`;
-      }
+      if (!lastAt || !sameDay(lastAt,m.at) || m.at-lastAt>30*60_000) html += '<div class="date">'+esc(dateLabel(m.at))+'</div>';
+      lastAt=m.at;
+      if(m.from==='user') html+='<div class="msg user">'+esc(m.text)+renderImages(m.images)+'</div>';
+      else html+='<div class="msg bot">'+(m.text?'<div class="md">'+renderMD(m.text)+'</div>':'')+renderImages(m.images)+'</div>';
     }
-    $('stream').innerHTML = html;
-    hydrate($('stream'));
   }
-  if (stick) requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
+
+  $('stream').innerHTML=html; hydrate($('stream'));renderPreview();
+  if(stick) requestAnimationFrame(()=>{box.scrollTop=box.scrollHeight;});
 }
 
 /* ---------- personal space ---------- */
-function renderSide() {
-  const b = getBot(currentRole);
-  const toggle = $('openPanel');
-  if (b) { toggle.hidden = openWork; toggle.innerHTML = ic('panel', 19); toggle.setAttribute('aria-expanded', String(openWork)); }
-  if (!b || !openWork) { $('work').hidden = true; return; }
-  $('work').hidden = false;
-  const r = b.role;
-  const memory = memoryCounts[r] ?? '…';
-  const skills = b.skills === null ? '全部' : (b.skills?.length ?? 0);
-  const tools = b.tools === null ? '全部' : (b.tools?.length ?? 0);
-  const routines = (S.team?.schedules || []).filter(x => x.role === r).length;
-  const sessions = b.sessionCount || (b.sessionFile ? 1 : 0);
-  const stateCls = !b.alive ? 'offline' : b.state && b.state !== 'idle' ? 'working' : '';
-  const jump = (key, label, count, action = 'edit', arg = key) => act(action, `${ic(key, 18)}${label}<small class="push cut">${esc(count)}</small>${ic('next', 14)}`, 'goto', arg);
-  $('work').innerHTML = `<header><b>个人空间</b>${act('edit', ic('edit', 17), 'push iconBtn', 'person')}${act('panel', ic('fold', 17), 'iconBtn')}</header>
-    <div class="scroll"><div class="identity"><span class="portrait ${stateCls}" title="${esc(statusText(b))}">${face(b, 78)}</span><h2>${esc(b.label || name(r))}</h2><p>${esc(b.note || '个人助理')}</p></div>
-    <div class="details"><div class="block">
-      ${act('edit', `<small>模型</small><strong>${esc(modelText(b))}<em>${esc(statusText(b))}</em></strong>`, 'kv', 'model')}
-      ${act('edit', `<small>长期目标</small><span>${esc(b.goal || '＋ 添加长期目标')}</span>`, 'kv', 'goal')}
-    </div><div class="block">
-      ${jump('brain', '记忆', memory, 'memory')}
-      ${jump('skills', '技能', skills)}
-      ${jump('tools', '工具与权限', tools)}
-    </div><div class="block">
-      ${jump('folder', '工作目录', 'work/' + r, 'folder')}
-      ${jump('clock', '例行任务', routines, 'team', 'schedules')}
-      ${jump('history', '历史会话', sessions, 'sessions')}
-    </div></div></div><footer>${S.host ? '本地优先 · 记忆与设置已保存' : 'Pi 窗口尚未连接'}</footer>`;
-}
-async function loadMemoryCount(role) {
-  if (!role) return;
-  const r = await post('/api/memory', { role, action: 'list' });
-  if (r.ok) {
-    memoryCounts[role] = r.rows.filter(x => x.scope !== 'shared').length;
-    if (role === currentRole) renderSide();
+const INSPECTOR_TABS = {overview:'概览',memory:'记忆',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
+const taskState={queued:'已派发',received:'已接收',running:'执行中',blocked:'受阻',review:'待验收',done:'已验收'};
+function inspectorSection(role,tab=inspectorTab) { return inspectors.get(role+':'+tab); }
+function panelText(text) { return '<p class="inspectorText">'+esc(text||'未配置')+'</p>'; }
+function panelCard(title,content,meta='') { return '<article class="inspectorCard"><div class="line"><b>'+esc(title)+'</b>'+(meta?'<small class="push">'+esc(meta)+'</small>':'')+'</div>'+content+'</article>'; }
+function panelList(items) { return items.length ? '<div class="inspectorStack">'+items.join('')+'</div>' : '<p class="inspectorEmpty">暂无记录</p>'; }
+function infoRow(title,value) { return '<div class="inspectorRow"><small>'+esc(title)+'</small><span>'+esc(value??'未知')+'</span></div>'; }
+function panelAction(a,label,arg='') { return act(a,esc(label),'panelAction',arg); }
+function taskCards(tasks) { return panelList(tasks.slice(0,6).map(t=>panelCard(t.goal,panelText(t.checkpoint||t.criteria),taskState[t.status]||t.status))); }
+function scopePill(text){return '<span class="scopePill">'+esc(text)+'</span>';}
+function shortSummary(text,limit=160){text=String(text||'').trim();return text.length>limit?text.slice(0,limit)+'…':text;}
+function inspectorStatus(label,value,muted=''){return '<div class="summaryLine"><small>'+esc(label)+'</small><span>'+esc(value??'未知')+'</span>'+(muted?'<em>'+esc(muted)+'</em>':'')+'</div>';}
+function inspectorSectionCard(title,body){return '<section class="readSection"><h3>'+esc(title)+'</h3>'+body+'</section>';}
+function inspectorEditor(){ if(currentRole)openConfig(inspectorTab,currentRole); }
+function renderSide(){
+  const b=getBot(currentRole),toggle=$('openPanel');
+  if(b){toggle.hidden=false;toggle.innerHTML=ic(openWork?'close':'panel',19);toggle.setAttribute('aria-expanded',String(openWork));}
+  paintDrawers();
+  if(!b||!openWork){$('work').hidden=true;return;}
+  $('work').hidden=false;
+  const role=b.role,old=$('work').querySelector('.scroll'),keep=old?.dataset.key===role+':'+inspectorTab?old.scrollTop:0;
+  const d=inspectorSection(role,'overview'), counts=d?.counts, updated=d?.updatedAt;
+  const tasks=S.tasks.filter(t=>t.role===role),active=tasks.filter(t=>t.status!=='done'),pending=S.todos.filter(t=>t.from===role&&!t.done);
+  const routines=(S.team?.schedules||[]).filter(x=>x.role===role),projects=(S.team?.projects||[]).filter(p=>p.roles.includes(role));
+  const tools=b.activeTools||[], configured=Array.isArray(b.tools)?b.tools.map(name=>({name,source:tools.find(t=>t.name===name)?.source||''})):null;
+  const status=(label,value,muted='')=>inspectorStatus(label,value,muted);
+  const section=inspectorSectionCard;
+  const date=key=>updated?.[key]?new Date(updated[key]).toLocaleDateString('zh-CN'):'暂无';
+  const stat=(title,value)=>'<div class="readStat"><strong>'+esc(value??'—')+'</strong><small>'+esc(title)+'</small></div>';
+  const actualLabel=b.alive?'实际启用':'上次上报';
+  let content='';
+  if(inspectorTab==='overview'){
+    const model=b.alive&&b.runtimeModel?b.runtimeModel.split('/').pop():b.model?b.model.split('/').pop():b.runtimeModel===null?'待配置':'跟随 Pi';
+    content='<div class="identity"><span class="portrait '+(!b.alive?'offline':b.state!=='idle'?'working':'')+'">'+face(b,58)+'</span><h2>'+esc(b.label||name(role))+'</h2><p>'+esc(b.note||'个人助理')+'</p><span class="statePill">'+esc(statusText(b))+'</span></div>'+
+      section('大脑',status('当前模型',model,b.alive&&b.runtimeModel?'':'运行未确认'))+
+      section('角色',status('稳定 ID',role)+status('职责',b.note||'未配置')+'<div class="rulePreview"><small>行为准则</small><p>'+esc(shortSummary(d?.prompt||'正在读取角色定义…',130))+'</p></div>')+
+      '<div class="readStats">'+stat('私人记忆',counts?.memory)+stat('工作经验',counts?.lesson)+stat('例行任务',routines.length)+'</div>'+
+      section('当前目标','<p class="readText">'+esc(shortSummary(b.goal||'尚未设置长期目标',110))+'</p>')+
+      section('当前工作',status('未完成任务',active.length)+status('待你决定',pending.length)+(active.length?'<p class="readText">'+esc(shortSummary(active[0].goal,85))+'</p>':''));
+  }else if(inspectorTab==='memory'||inspectorTab==='lesson'){
+    const lesson=inspectorTab==='lesson', title=lesson?'经验':'记忆';
+    content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(counts?.[inspectorTab]??'—')+'</strong><span>条私人'+title+'</span><p>最近更新 · '+esc(date(inspectorTab))+'</p></div>'+
+      section('Bot 私有',status('范围','仅 '+name(role))+status('数据状态',counts?.[inspectorTab]===undefined?'读取中':counts[inspectorTab]?'已保存':'暂无记录')+
+      '<p class="readText">'+(lesson?'经过确认的工作经验，按 Bot ID 隔离。':'个人偏好、规则与长期记忆，按 Bot ID 隔离。')+'</p>')+
+      section('项目授权共享',status('共享'+title,'尚未启用')+status('项目归属',projects.length?projects.length+' 个':'暂无')+
+      '<p class="readText">只有明确授权的记录可共享；加入项目不自动共享私人'+title+'。</p>')+
+      section('全体 Bot 共享',status('已支持','称呼、时区')+'<p class="readText">仅限明确确认的共享资料，不含私人'+title+'。</p>');
+  }else if(inspectorTab==='reflection'){
+    const g=d?.growth;
+    content=section('反思状态',status('自动复盘','尚未接入')+status('最近更新',g?.updatedAt?new Date(g.updatedAt).toLocaleDateString('zh-CN'):'无记录')+status('复盘范围','当前 Bot')+status('原 Memory RAG',g?.enabled?'已接入':g?.reason||'尚未配置'))+
+      section('证据与主题',status('私人记忆',counts?.memory)+status('私人经验',counts?.lesson)+status('授权证据',g?.enabled?g.grants+' 条':'尚未启用')+status('主题归类','未接入'))+
+      section('成长进度','<ol class="reflectionSteps">'+[['经验→候选 Skill',g?.enabled?g.candidates+' 条候选':'尚无候选记录'],['验证与审核',g?.enabled?g.validated+' 条验证':'尚无验证记录'],['激活与版本',g?.enabled?g.published+' 个发布版本':'尚无发布记录']].map(([k,v])=>'<li>'+esc(k)+'<small>'+esc(v)+'</small></li>').join('')+'</ol>')+
+      '<p class="readHint">真实记录尚未接入的阶段不会显示虚构进度。</p>';
+  }else if(inspectorTab==='skills'){
+    content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(Array.isArray(b.skills)?b.skills.length:'—')+'</strong><span>个已配置 Skill</span><p>'+esc(b.skills===null?'跟随 Pi':b.skills?.length?'独立配置':'未配置')+'</p></div>'+
+      section('配置与运行',status('配置方式',b.skills===null?'跟随 Pi':'独立配置')+status('配置技能',Array.isArray(b.skills)?b.skills.length+' 个':'Pi 默认')+status('实际加载',b.runtimeSkills?b.runtimeSkills.length+' 个':'尚未上报'))+
+      section('能力边界',status('来源','Pi 与额外 Skill 目录')+'<p class="readText">配置不代表实际加载；编辑中可查看完整列表及权限。</p>');
+  }else if(inspectorTab==='tools'||inspectorTab==='mcp'){
+    const mcp=inspectorTab==='mcp',matches=t=>mcp?classifyTool(t)==='mcp':classifyTool(t)!=='mcp';
+    const activeTools=tools.filter(matches),cfg=configured?.filter(matches);
+    const categories=mcp?[...new Set([...(cfg||[]),...activeTools].map(mcpService))]:['native','bot','extension'];
+    content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(b.activeTools?activeTools.length:'—')+'</strong><span>'+esc(actualLabel)+(mcp?' MCP 工具':' 工具')+'</span><p>'+esc(b.alive?'当前会话':'离线 · 运行待确认')+'</p></div>'+
+      section('配置与运行',status('配置方式',configured===null?'跟随 Pi':'独立配置')+status('已配置',cfg?cfg.length+' 个':'未单独配置')+status(actualLabel,b.activeTools?activeTools.length+' 个':'尚未上报'))+
+      section(mcp?'服务分类':'工具分类',categories.length?categories.map(cat=>{
+        const same=t=>mcp?mcpService(t)===cat:classifyTool(t)===cat;
+        return status(mcp?cat:RESOURCE_LABELS[cat],(cfg?cfg.filter(same).length:'—')+' 配置 / '+(b.activeTools?activeTools.filter(same).length:'—')+' 上报');
+      }).join(''):status('已识别服务','暂无上报'))+
+      section('权限边界',status('Owner','可编辑此 Bot')+status('Atlas','提出变更 · Owner 审批')+'<p class="readText">'+(mcp?'发现工具不等于服务已连接或外部授权。':'工具上报不等于外部账户已授权。')+'</p>');
   }
+  if(d?.error)content='<p class="readHint">'+esc(d.error)+'</p>'+content;
+  $('work').innerHTML='<header><span>'+face(b,23)+'</span><b>'+esc(b.label||name(role))+' · 个人空间</b>'+act('inspector-edit','编辑','push inspectorEdit')+'</header>'+
+    '<nav class="inspectorTabs" aria-label="Bot 信息分类">'+Object.entries(INSPECTOR_TABS).map(([key,label])=>'<button data-act="inspector" data-arg="'+key+'" aria-pressed="'+(inspectorTab===key)+'">'+label+'</button>').join('')+'</nav>'+
+    '<div class="scroll inspectorScroll readInspector" data-key="'+esc(role+':'+inspectorTab)+'">'+content+'</div><footer>数据来源：本地 Pi Bots · '+(b.alive?'当前连接':'离线')+'</footer>';
+  $('work').querySelector('.scroll').scrollTop=keep;
+}
+async function loadMemoryCount(role){
+  if(!role)return;
+  const key=role+':overview',epoch=(inspectorEpoch.get(key)||0)+1;inspectorEpoch.set(key,epoch);
+  try{
+    const params=new URLSearchParams({role,section:'role'});
+    const r=await fetch('/api/bot/inspector?'+params,{cache:'no-store'}).then(x=>x.json());
+    if(inspectorEpoch.get(key)!==epoch)return;
+    if(!r.ok||r.role!==role)throw Error(r.error||'无法读取 Bot 信息');
+    inspectors.set(key,r);memoryCounts[role]=r.counts.memory+r.counts.lesson;
+  }catch(e){if(inspectorEpoch.get(key)!==epoch)return;inspectors.set(key,{error:e.message||'读取失败'});}
+  if(role===currentRole)renderSide();
 }
 
 /* ---------- create ---------- */
@@ -268,83 +430,72 @@ function uniqueBotName(label) {
 }
 
 /* ---------- edit ---------- */
-const EDIT_TABS = { person: '基本资料', goal: '目标与准则', model: '模型与思考', skills: '技能', tools: '工具与权限', brain: '记忆与复盘', folder: '工作环境' };
-async function openConfig(start = 'person', nameOverride = '') {
-  const role = nameOverride || currentRole;
-  if (!role) return;
-  const [defRes, cat] = await Promise.all([
-    fetch('/api/def?name=' + encodeURIComponent(role)).then(r => r.json()).catch(() => ({})),
-    fetch('/api/catalog').then(r => r.json()).catch(() => ({ tools: [], skills: [], models: [] }))
-  ]);
-  const def = defRes.def || {};
-  CAT = cat || { tools: [], skills: [], models: [] };
-  const b = getBot(role) || {};
-  ED = { role, fresh: false, name: role, label: def.label || name(role), note: def.note || '', goal: def.goal || '',
-    model: def.model || '', prompt: def.prompt || '', color: def.color || b.color || COLORS[0],
-    shape: /^[0-4]$/.test(String(def.shape ?? '')) ? Number(def.shape) : shapeOf(b),
-    tools: Array.isArray(def.tools) ? [...def.tools] : null,
-    skills: Array.isArray(def.skills) ? [...def.skills] : null,
-    tab: EDIT_TABS[start] ? start : 'person', q: '' };
-  $('config').innerHTML = `<form id="botform" novalidate><header><b>编辑 Bot</b><button type="button" class="push iconBtn" data-config="close" aria-label="关闭">${ic('close', 18)}</button></header>
-    <div id="columns"><div id="sections"></div><section id="configarea"></section></div>
-    <footer><small>保存后从下一轮开始生效</small><span class="push"></span><button type="button" class="removeBtn" data-config="remove">删除</button><button type="button" data-config="close">取消</button><button type="submit" class="black">保存修改</button></footer></form>`;
-  paintConfig();
-  $('config').showModal();
-  $('botform').onsubmit = saveConfig;
-  $('configarea').oninput = onConfigInput;
-  $('configarea').onchange = onConfigChange;
-  setTimeout(() => { if (ED.tab === 'person') $('f-label')?.focus(); }, 30);
+const EDIT_TABS={overview:'概览',memory:'记忆',lesson:'经验',reflection:'反思',skills:'技能',tools:'工具',mcp:'MCP'};
+let configGeneration=0;
+async function openConfig(start='overview',nameOverride=''){
+  const role=nameOverride||currentRole,tab=EDIT_TABS[start]?start:'overview';
+  if(!role)return;
+  if($('config').open&&ED?.role===role){if(ED.saving)return;collectConfig();ED.tab=tab;paintConfig();return;}
+  const epoch=++configGeneration;
+  const [defRes,cat]=await Promise.all([fetch('/api/def?name='+encodeURIComponent(role)).then(r=>r.json()).catch(()=>({})),fetch('/api/catalog?role='+encodeURIComponent(role)).then(r=>r.json()).catch(()=>({tools:[],skills:[],models:[]}))]);
+  if(epoch!==configGeneration)return;
+  if(!defRes.ok||!defRes.def){showNotice('无法读取 Bot 配置，未修改任何内容。',true);return;}
+  window.unmountBotMemory?.();if($('config').open)$('config').close();
+  const def=defRes.def,b=getBot(role)||{};
+  CAT=cat||{tools:[],skills:[],models:[]};
+  ED={role,label:def.label||name(role),note:def.note||'',goal:def.goal||'',model:def.model||'',prompt:def.prompt||'',color:def.color||b.color||COLORS[0],shape:/^[0-4]$/.test(String(def.shape??''))?Number(def.shape):shapeOf(b),tools:Array.isArray(def.tools)?[...def.tools]:null,skills:Array.isArray(def.skills)?[...def.skills]:null,tab,saving:false};
+  $('config').classList.remove('contextEdit');$('config').classList.add('management');
+  $('config').innerHTML='<div id="botform"><header><b>'+esc(name(role))+' · 管理 Bot</b><button type="button" class="push iconBtn" data-config="close" aria-label="关闭">'+ic('close',18)+'</button></header>'+
+    '<div id="columns"><nav id="sections" aria-label="管理分类"></nav><section id="configarea"></section></div><footer><small id="configStatus">保存后从下一轮开始生效</small><span class="push"></span><button type="button" id="configRemove" class="removeBtn" data-config="remove">删除</button><button type="button" data-config="close">关闭</button><button type="button" id="configSave" data-config="save" class="black">保存修改</button></footer></div>';
+  $('configarea').oninput=onConfigInput;$('configarea').onchange=onConfigChange;
+  paintConfig();$('config').showModal();
+}
+$('config').addEventListener('close',()=>{window.unmountBotMemory?.();ED=null;configGeneration++;});
+function reflectionSettings(role){
+  const d=inspectorSection(role,'overview'),g=d?.growth;
+  return '<h2>反思与成长</h2><p class="desc">查看当前可验证的状态与未来成长流程。未接入的功能不生成记录。</p>'+
+    inspectorSectionCard('复盘设置',inspectorStatus('自动复盘','尚未接入')+inspectorStatus('最近运行',g?.updatedAt?new Date(g.updatedAt).toLocaleString('zh-CN'):'暂无记录')+'<label class="field">反思周期<input disabled value="待接入反思调度器"></label><small>当前例行任务不是独立反思调度。</small>')+
+    inspectorSectionCard('证据与主题',inspectorStatus('私人记忆',d?.counts?.memory??'未知')+inspectorStatus('私人经验',d?.counts?.lesson??'未知')+inspectorStatus('原 Memory RAG',g?.enabled?'已接入 · '+g.grants+' 条授权':g?.reason||'尚未配置')+inspectorStatus('自动主题归类','未启用'))+
+    inspectorSectionCard('候选、验证与发布','<ol class="reflectionSteps">'+[['提取有来源的反思','Owner 明确授权原经验'],['经验主题归类','自动整理待接入'],['生成候选 Skill',g?.enabled?g.candidates+' 条':'尚未接入'],['独立验证与审核',g?.enabled?g.validated+' 条':'尚未接入'],['激活、版本和回滚',g?.enabled?g.published+' 个已发布，技能页明确勾选':'尚未接入']].map(([x,y])=>'<li>'+esc(x)+'<small>'+esc(y)+'</small></li>').join('')+'</ol>'+ (g?.enabled?'<small>候选及审核暂用本机 /api/growth；未启用自动归类和周期反思。</small>':''));
 }
 function paintConfig() {
-  const e = ED;
+  const e=ED;if(!e)return;window.unmountBotMemory?.();
+  $('configarea').classList.remove('memoryEmbedded');
+  const configTab=['overview','skills','tools','mcp'].includes(e.tab);
+  $('configSave').hidden=!configTab;$('configRemove').hidden=e.tab!=='overview';
+  $('configStatus').textContent=configTab?'保存后从下一轮开始生效':e.tab==='reflection'?'未接入的反思能力不可操作':'私人记录单独保存';
   $('sections').innerHTML = `<div id="mini">${face({ color: e.color, shape: e.shape }, 37)}<div class="cut"><b>${esc(e.label || name(e.role))}</b><small class="cut">${esc(e.note || '个人助理')}</small></div></div>` +
-    Object.entries(EDIT_TABS).map(([k, label]) => `<button type="button" class="nav ${e.tab === k ? 'active' : ''}" data-config-tab="${k}">${ic(k === 'person' ? 'person' : k, 17)}${label}</button>`).join('');
+    Object.entries(EDIT_TABS).map(([k, label]) => `<button type="button" class="nav ${e.tab === k ? 'active' : ''}" data-config-tab="${k}">${ic(({overview:'person',memory:'brain',lesson:'page',reflection:'history',skills:'skills',tools:'tools',mcp:'model'})[k],17)}${label}</button>`).join('');
   const head = (a, b) => `<h2>${a}</h2><p class="desc">${b}</p>`;
   const field = (key, label, placeholder = '', rows = 0, hint = '') => {
     const spec = `id="f-${key}" data-edit="${key}" placeholder="${esc(placeholder)}"`;
     return `<label class="field">${label}${rows ? `<textarea ${spec} rows="${rows}" maxlength="8000">${esc(e[key])}</textarea>` : `<input ${spec} maxlength="${key === 'color' ? 20 : 100}" value="${esc(e[key])}">`}${hint ? `<small>${hint}</small>` : ''}</label>`;
   };
   let html = '';
-  if (e.tab === 'person') {
-    html = `<div class="appearance">${face({ color: e.color, shape: e.shape }, 72)}</div>
-      <div class="swatchRow">${[...new Set([...COLORS, e.color].filter(Boolean))].map(c => `<button type="button" data-edit-color="${esc(c)}" class="${e.color === c ? 'chosen' : ''}" aria-label="头像颜色 ${esc(c)}"><span style="background:${esc(c)}"></span></button>`).join('')}</div>
-      <div class="swatchRow">${[0,1,2,3,4].map(i => `<button type="button" data-edit-shape="${i}" class="${e.shape === i ? 'chosen' : ''}" aria-label="头像形状 ${i + 1}">${face({ color: e.color, shape: i }, 27)}</button>`).join('')}</div>
-      <div class="cols">${field('label', '名称 *', '例如 Atlas')}${field('note', '职位', '例如 私人主管')}</div>
-      <div class="summary">${ic('model', 20)}<span><strong>${esc(modelText(getBot(e.role)))} · ${e.tools === null ? '默认工具' : e.tools.length + ' 项工具'} · ${e.skills === null ? '全部技能' : e.skills.length + ' 项技能'}</strong><small>Bot 标识：${esc(e.role)} · 不会随名称改变</small></span></div>`;
-  } else if (e.tab === 'goal') {
-    html = head('目标与准则', '长期目标说明它持续负责什么，不会自动启动任务。职责与行为准则会作为它的工作指令。') +
-      field('goal', '长期目标', '例如：持续帮我整理项目进展，减少重复跟进。', 3) +
-      field('prompt', '职责与行为准则 · 系统提示词', '负责什么、怎么做、交付什么？', 10, '可用占位：{label} 显示名 · {role} 标识 · {hub} 工作目录 · {dvSkills} 技能目录') +
-      `<div class="explain">修改只影响后续对话，不会重写过去的会话。</div>`;
-  } else if (e.tab === 'model') {
-    const models = [...new Set([...(CAT.models || []), ...(e.model ? [e.model] : [])])];
-    const b = getBot(e.role);
-    html = head('模型与思考', '单独指定这个 Bot 使用的模型，也可以跟随 Pi 当前配置。') +
-      `<label class="field">模型<select id="f-model" data-edit="model"><option value="">跟随 Pi 当前的${CAT.current ? '（' + esc(CAT.current.split('/').pop()) + '）' : ''}</option>${models.map(m => `<option value="${esc(m)}" ${m === e.model ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select></label>` +
-      `<div class="explain"><b>当前运行模型</b><p>${esc(b?.runtimeModel || '会话未在线')}</p>下一步开始生效。思考强度由 Pi 的设置控制，这里不单独覆盖。</div>`;
-  } else if (e.tab === 'skills' || e.tab === 'tools') {
-    const kind = e.tab, isTools = kind === 'tools';
+  if(e.tab==='memory'||e.tab==='lesson'){
+    $('configarea').innerHTML='';$('configarea').classList.add('memoryEmbedded');window.mountBotMemory?.(e.role,e.tab,$('configarea'));return;
+  }else if(e.tab==='reflection'){html=reflectionSettings(e.role);
+  }else if(e.tab==='overview'){
+    const models=[...new Set([...(CAT.models||[]),...(e.model?[e.model]:[])])];
+    html=head('概览设置','只编辑当前 Bot 的身份、模型、目标与行为准则。')+
+      '<div class="appearance">'+face({color:e.color,shape:e.shape},60)+'</div>'+
+      '<div class="swatchRow">'+[...new Set([...COLORS,e.color].filter(Boolean))].map(c=>'<button type="button" data-edit-color="'+esc(c)+'" class="'+(e.color===c?'chosen':'')+'" aria-label="头像颜色 '+esc(c)+'"><span style="background:'+esc(c)+'"></span></button>').join('')+'</div>'+
+      '<div class="swatchRow">'+[0,1,2,3,4].map(i=>'<button type="button" data-edit-shape="'+i+'" class="'+(e.shape===i?'chosen':'')+'" aria-label="头像形状">'+face({color:e.color,shape:i},27)+'</button>').join('')+'</div>'+
+      '<div class="cols">'+field('label','名称 *','例如 Atlas')+field('note','职责','例如 主管')+'</div><small>稳定 ID：'+esc(e.role)+'</small>'+
+      '<label class="field">模型<select id="f-model" data-edit="model"><option value="">跟随 Pi</option>'+models.map(m=>'<option value="'+esc(m)+'" '+(m===e.model?'selected':'')+'>'+esc(m)+'</option>').join('')+'</select></label>'+
+      field('goal','当前长期目标','明确负责什么',3)+field('prompt','行为准则 · 系统提示词','负责什么、怎么做、交付什么？',8);
+  } else if (e.tab === 'skills' || e.tab === 'tools' || e.tab === 'mcp') {
+    const kind = e.tab === 'mcp' ? 'tools' : e.tab, isTools = kind === 'tools', isMcp=e.tab==='mcp';
     const value = e[kind], custom = value !== null;
-    html = head(EDIT_TABS[kind], isTools ? '选择它实际可用的工具。通讯与记忆基础工具始终可用；工具可见不代表拥有本机全部权限。' : '选择它擅长的工作方法。技能不会额外授予工具权限。');
+    html = head(EDIT_TABS[e.tab], isMcp ? '为这个 Bot 指定 MCP 工具；发现服务不等于已完成连接或外部授权。' : isTools ? '选择它实际可用的工具。通讯与记忆基础工具始终可用；工具可见不代表拥有本机全部权限。' : '选择它擅长的工作方法。技能不会额外授予工具权限。');
     html += `<div class="seg"><button type="button" data-edit-mode="${kind}:default" class="${!custom ? 'on' : ''}">${isTools ? '跟 Pi 默认一样' : 'Pi 加载的全部'}</button><button type="button" data-edit-mode="${kind}:custom" class="${custom ? 'on' : ''}">自己选</button></div>`;
-    if (isTools) html += `<div class="fieldgrid">${FIXED_TOOLS.map(n => `<label class="catalogItem" style="opacity:.65"><input type="checkbox" checked disabled><span><code>${esc(n)}</code><small>Bot 固定具备</small></span></label>`).join('')}</div><h3 style="font-size:13px;color:#777;margin:14px 0 3px">可选工具</h3>`;
-    const list = isTools ? (CAT.tools || []).filter(t => !FIXED_TOOLS.includes(t.name)) : (CAT.skills || []);
+    if (isTools && !isMcp) html += `<div class="fieldgrid">${FIXED_TOOLS.map(n => `<label class="catalogItem" style="opacity:.65"><input type="checkbox" checked disabled><span><code>${esc(n)}</code><small>Bot 固定具备</small></span></label>`).join('')}</div><h3 style="font-size:13px;color:#777;margin:14px 0 3px">可选工具</h3>`;
+    const list = isTools ? (CAT.tools || []).filter(t => !FIXED_TOOLS.includes(t.name) && (isMcp?classifyTool(t)==='mcp':classifyTool(t)!=='mcp')) : (CAT.skills || []);
     html += `<div class="fieldgrid">${list.length ? list.map(x => {
       const on = custom ? (value || []).includes(x.name) : true;
       return `<label class="catalogItem" style="${!custom ? 'opacity:.5' : ''}"><input type="checkbox" ${on ? 'checked' : ''} ${!custom ? 'disabled' : ''} data-edit-pick="${kind}" value="${esc(x.name)}"><span><code>${esc(x.name.replace(/^mcp__.*?__/, ''))}</code><small>${esc(String(x.description || '').split(/(?<=[.。])\s|\n/)[0])}</small></span></label>`;
     }).join('') : `<small>${isTools ? 'Pi 尚未上报可用工具' : '没有找到可用技能'}</small>`}</div>`;
     if (isTools && !custom) html += `<div class="explain">当前不限制工具，新安装的工具也会默认可用。切换到“自己选”可按职责勾选。</div>`;
-  } else if (e.tab === 'brain') {
-    const b = getBot(e.role);
-    html = head('记忆与复盘', '这个 Bot 记住的偏好、规则和工作经验会随会话保留，并默认只供它自己使用。') +
-      `<div class="summary">${ic('brain', 20)}<span><strong>${memoryCounts[e.role] ?? '…'} 条私人记忆与经验</strong><small>称呼和时区可单独确认为共享信息</small></span><button type="button" data-config-memory>打开记忆</button></div>` +
-      `<div class="explain"><b>如何积累</b><p>在聊天里告诉它“记住：……”或“记住经验：……”；它也可以通过 remember_private 保存经验证的工作方法。修改和忘记可在「记忆」浮窗里完成。</p></div>` +
-      `<div class="explain"><b>共享范围</b><p>不同 Bot 的私人记忆互相隔离。只有你在记忆浮窗里明确确认的称呼和时区会供所有 Bot 使用。</p></div>`;
-  } else if (e.tab === 'folder') {
-    const b = getBot(e.role), path = b?.cwd || `work/${e.role}`;
-    html = head('工作环境', '每个 Bot 默认使用自己的工作目录。工作目录是起点，不是安全沙箱。') +
-      `<div class="field"><label>工作目录</label><div class="folderpath">${esc(path)}</div><small>由 Hub 按 Bot 标识分配，当前界面只读。</small></div>` +
-      `<div class="explain"><b>工作目录不是安全沙箱</b><p>这里的路径定义工作的起始位置，不限制工具访问其他目录。记忆文件由 Pi Bots 单独保存，不写入这个目录。</p></div>`;
   }
   $('configarea').innerHTML = html;
   $('configarea').scrollTop = 0;
@@ -363,15 +514,15 @@ function onConfigChange(e) {
 }
 function paintMini() { const mini = $('mini'); if (!mini) return; mini.innerHTML = `${face({ color: ED.color, shape: ED.shape }, 37)}<div class="cut"><b>${esc(ED.label || name(ED.role))}</b><small class="cut">${esc(ED.note || '个人助理')}</small></div>`; }
 async function saveConfig(e) {
-  e.preventDefault(); collectConfig(); const d = ED;
+  e?.preventDefault(); if(!ED||ED.saving)return;collectConfig(); const d=ED;
   d.label = d.label.trim(); d.note = d.note.trim(); d.goal = d.goal.trim(); d.model = d.model.trim(); d.prompt = d.prompt.trim();
-  if (!d.label) { d.tab = 'person'; paintConfig(); showConfigError('请填写名称'); setTimeout(() => $('f-label')?.focus(), 20); return; }
-  if (!d.prompt) { d.tab = 'goal'; paintConfig(); showConfigError('请填写职责与行为准则'); setTimeout(() => $('f-prompt')?.focus(), 20); return; }
+  if (!d.label) { d.tab = 'overview'; paintConfig(); showConfigError('请填写名称'); setTimeout(() => $('f-label')?.focus(), 20); return; }
+  if (!d.prompt) { d.tab = 'overview'; paintConfig(); showConfigError('请填写职责与行为准则'); setTimeout(() => $('f-prompt')?.focus(), 20); return; }
   const payload = { name: d.role, label: d.label, color: d.color, shape: d.shape, note: d.note, goal: d.goal, model: d.model, prompt: d.prompt, tools: d.tools, skills: d.skills };
-  const r = await post('/api/bot/update', payload);
-  if (!r.ok) { showConfigError(r.error || '没有保存成功'); return; }
-  $('config').close(); ED = null;
-  await refreshState(); renderAll(false); loadMemoryCount(currentRole);
+  d.saving=true;$('configSave').disabled=true;
+  const r=await post('/api/bot/update',payload);if(ED!==d)return;d.saving=false;$('configSave').disabled=false;
+  if(!r.ok){showConfigError(r.error||'没有保存成功');return;}
+  $('configStatus').textContent='已保存 · 下一轮生效';await refreshState();renderAll(false);loadMemoryCount(currentRole);
 }
 function showConfigError(text) { let e = $('configError'); if (!e) { e = document.createElement('div'); e.id = 'configError'; e.className = 'error'; $('configarea').appendChild(e); } e.textContent = text; }
 async function deleteCurrentEdited() {
@@ -385,7 +536,7 @@ async function deleteCurrentEdited() {
 
 /* ---------- composer ---------- */
 function resizeText() { const input = $('text'); input.style.height = '35px'; input.style.height = Math.min(input.scrollHeight, 160) + 'px'; }
-function updateSendState() { const role = currentRole; $('sendBtn').disabled = !role || sending || (!($('text').value || '').trim() && !(attachments[role]?.length)); }
+function updateSendState() { const role = currentRole; $('sendBtn').disabled = !role || !outboxReady || outbox.has(role) || sendingRoles.has(role) || (!($('text').value || '').trim() && !(attachments[role]?.length)); }
 function renderAttachments() {
   const list = attachments[currentRole] || [];
   $('attach').innerHTML = list.map((x, i) => `<span class="thumb"><img src="${x.data}" alt="${esc(x.name)}"><button type="button" title="移除" data-remove-image="${i}">×</button></span>`).join('');
@@ -399,22 +550,43 @@ function addImageFiles(files) {
     const reader = new FileReader(); reader.onload = () => { list.push({ data: reader.result, name: f.name || '图片.png' }); renderAttachments(); }; reader.readAsDataURL(f);
   }
 }
-async function sendMessage() {
-  const role = currentRole, text = $('text').value.trim(), pics = attachments[role] || [];
-  if (!role || (!text && !pics.length) || sending) return;
-  clearNotice();
-  const previousText = text, previousPics = [...pics];
-  sending = true; $('text').value = ''; drafts[role] = ''; attachments[role] = [];
-  resizeText(); renderAttachments();
-  const r = await post('/api/send', { from: 'user', to: role, text, images: previousPics.map(x => ({ data: x.data, name: x.name })), personalChat: true });
-  sending = false;
-  if (r.memory) { if (typeof botMemoryResult === 'function') botMemoryResult(role, r); }
-  else if (!r.ok) {
-    if (currentRole === role && !$('text').value) { $('text').value = previousText; drafts[role] = previousText; attachments[role] = previousPics; resizeText(); renderAttachments(); }
-    showNotice(esc(r.error || '没有发送成功'), true);
-  } else if (r.held) showNotice(`<span>${esc(name(role))} 尚未在线，消息会在它上线后收到。</span>`);
-  else clearNotice();
+async function deliverOutbox(role) {
+  const request=outbox.get(role); if(!request || sendingRoles.has(role)) return;
+  sendingRoles.add(role);updateSendState();
+  const r=await post('/api/send',request,15000);
+  sendingRoles.delete(role);
+  if(r.ok) {
+    try { await outboxOp('delete',role);outbox.delete(role); }
+    catch { pendingNotice(role);updateSendState();return; }
+    notices.delete(role);if(currentRole===role)clearNotice();
+    if(r.memory && typeof botMemoryResult==='function')botMemoryResult(role,r);
+    else if(r.held && r.status!=='received') {
+      notices.set(role,['<span>'+esc(name(role))+' 尚未在线，消息已排队。</span>',false]);
+      if(currentRole===role)showNotice(...notices.get(role));
+    }
+  } else if(r.uncertain) pendingNotice(role);
+  else {
+    try { await outboxOp('delete',role);outbox.delete(role); }
+    catch { pendingNotice(role);updateSendState();return; }
+    const other=drafts[role]||'';saveDraft(role,[request.text,other].filter(Boolean).join('\n'));
+    attachments[role]=[...request.images,...(attachments[role]||[])];
+    notices.set(role,[esc(r.error||'发送未被接受')+'；草稿已保留。',true]);
+    if(currentRole===role){$('text').value=drafts[role];resizeText();renderAttachments();showNotice(...notices.get(role));}
+  }
   updateSendState();
+}
+async function sendMessage() {
+  const role=currentRole,text=$('text').value.trim(),pics=attachments[role]||[];
+  if(!role||!outboxReady||outbox.has(role)||sendingRoles.has(role)||(!text&&!pics.length))return;
+  const request={from:'user',to:role,text,images:pics.map(x=>({data:x.data,name:x.name})),personalChat:true,clientRequestId:crypto.randomUUID()};
+  sendingRoles.add(role);updateSendState();
+  try { await outboxOp('put',request);outbox.set(role,request); }
+  catch { sendingRoles.delete(role);if(currentRole===role)showNotice('无法保存待发送消息，未发送。请检查本地存储。',true);updateSendState();return; }
+  // Only remove the submitted draft, preserving edits during the disk write and other Bots.
+  const previous=drafts[role]||'';if(previous.trim()===text)saveDraft(role,'');
+  attachments[role]=(attachments[role]||[]).filter(x=>!pics.includes(x));
+  if(currentRole===role){$('text').value=drafts[role]||'';resizeText();renderAttachments();clearNotice();}
+  sendingRoles.delete(role);await deliverOutbox(role);
 }
 
 /* ---------- info sheets ---------- */
@@ -435,18 +607,19 @@ function showSessions() {
 
 /* ---------- state + events ---------- */
 function renderAll(forceScroll = false) {
-  ensureCurrent(); renderContacts(); renderHeader(); renderSide(); renderStream(forceScroll || false); renderAttachments();
+  ensureCurrent(); paintDrawers(); renderContacts(); renderHeader(); renderSide(); renderStream(forceScroll || false); renderAttachments();
 }
 async function refreshState() {
   const r = await fetch('/api/state').catch(() => null);
   if (!r || !r.ok) { setLive(false); return; }
   const data = await r.json();
   S = { ...S, ...data };
+  livePreviews.clear();for(const p of data.previews||[])livePreviews.set(p.role,p);
   stateReady = true;
   ensureCurrent();
   renderContacts(); renderHeader(); renderSide(); renderStream(false);
   if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
-  if (currentRole) loadMemoryCount(currentRole);
+  if (currentRole) {loadMemoryCount(currentRole);loadTimeline(currentRole);}
 }
 function setLive(ok) {
   connected = ok;
@@ -461,32 +634,37 @@ function showToast(t) {
 }
 function listenToHub(es) {
   es.addEventListener('error', () => setLive(false));
-  es.addEventListener('hello', () => { setLive(true); refreshState(); });
+  es.addEventListener('hello', () => {setLive(true);histories.clear();refreshState();});
   es.addEventListener('feed', e => {
-    const it = JSON.parse(e.data); if (it.seq && S.feed.some(x => x.seq === it.seq)) return; S.feed.push(it);
-    if (it.kind !== 'msg' && it.kind !== 'say') return;
-    if (it.to === currentRole || it.from === currentRole) {
-      renderContacts(); if (currentRole) renderStream(false);
-    } else renderContacts();
+    const it=JSON.parse(e.data); if(!S.feed.some(x=>x.seq===it.seq)) S.feed.push(it);
+    keepEvent(it); renderContacts();
+    if(roleEvent(it,currentRole)){renderWorkline();if(directChat(it,currentRole))renderStream(false);}
   });
-  es.addEventListener('feedUpdate', e => { const it = JSON.parse(e.data); const i = S.feed.findIndex(x => x.gid === it.gid); if (i >= 0) S.feed[i] = it; });
+  es.addEventListener('delta',e=>{
+    const p=JSON.parse(e.data),old=livePreviews.get(p.role);
+    if(p.done){if(old?.streamId===p.streamId)livePreviews.delete(p.role);}
+    else if(old?.streamId!==p.streamId||p.n>old.n)livePreviews.set(p.role,p);
+    if(p.role===currentRole)renderPreview();
+  });
+  es.addEventListener('feedUpdate', e => { const it=JSON.parse(e.data); keepEvent(it); if(roleEvent(it,currentRole))renderWorkline(); });
+  es.addEventListener('memoryChanged', e => { const {role}=JSON.parse(e.data); if(role===currentRole)loadMemoryCount(role); });
   es.addEventListener('bots', e => {
-    S.bots = JSON.parse(e.data); ensureCurrent(); renderContacts(); renderHeader(); renderSide(); renderStream(false);
+    const previous=currentRole; S.bots = JSON.parse(e.data); ensureCurrent(); renderContacts(); renderHeader(); renderSide(); renderWorkline(); if(currentRole!==previous){renderStream(true);loadTimeline(currentRole);}
     if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('host', e => { S.host = !!JSON.parse(e.data).alive; renderContacts(); renderSide(); });
   es.addEventListener('team', e => { S.team = JSON.parse(e.data); renderSide(); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam(); });
   es.addEventListener('task', e => {
-    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)];
+    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)]; renderSide();
     if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('todo', e => {
     const t = JSON.parse(e.data); const old = S.todos.find(x => x.id === t.id);
     if (old) Object.assign(old, t); else { S.todos.push(t); showToast(t); }
-    renderContacts(); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
+    renderContacts(); renderSide(); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('progress', e => { S.progress = JSON.parse(e.data); });
-  es.addEventListener('reload', refreshState);
+  es.addEventListener('reload', () => {histories.clear(); refreshState();});
 }
 
 // When SharedWorker is unavailable, release background streams rather than
@@ -525,9 +703,15 @@ document.addEventListener('click', e => {
   const target = e.target.closest('[data-act]');
   if (target) {
     const a = target.dataset.act, arg = target.dataset.arg || '';
-    if (a === 'panel') { openWork = !openWork; localStorage.setItem('pi-bots-panel', openWork ? 'open' : 'closed'); renderSide(); renderHeader(); }
+    if(a==='panel'){openWork=!openWork;rosterOpen=false;localStorage.setItem('pi-bots-panel',openWork?'open':'closed');renderSide();renderHeader();if(openWork)loadMemoryCount(currentRole);}
+    else if(a==='roster'){rosterOpen=!rosterOpen;openWork=false;renderSide();paintDrawers();}
+    else if(a==='close-drawers'){rosterOpen=false;openWork=false;renderSide();paintDrawers();}
+    else if(a==='older')loadTimeline(currentRole,timelineMode,true);
+    else if(a==='history-retry')loadTimeline(currentRole);
+    else if(a==='inspector-edit'){inspectorEditor();}
+    else if(a==='inspector'){inspectorTab=INSPECTOR_TABS[arg]?arg:'overview';renderSide();loadMemoryCount(currentRole,inspectorTab);}
     else if (a === 'new') { if ($('createDialog').open) return; openCreate(); }
-    else if (a === 'memory') { window.openMemory?.(currentRole); }
+    else if (a === 'memory') { window.openMemory?.(currentRole,arg); }
     else if (a === 'edit') { openConfig(arg || 'person'); }
     else if (a === 'folder') { showFolder(); }
     else if (a === 'sessions') { showSessions(); }
@@ -536,9 +720,10 @@ document.addEventListener('click', e => {
   }
   const roleBtn = e.target.closest('#contacts [data-role]');
   if (roleBtn) { selectBot(roleBtn.dataset.role, true); return; }
-  if (e.target.closest('#spaceBtn')) { window.openTeam?.('todos'); return; }
+  if (e.target.closest('#spaceBtn')) { window.openTeam?.('overview'); return; }
   if (e.target.closest('#newBtn')) { openCreate(); return; }
   if (e.target.closest('#attachBtn')) { $('filePicker').click(); return; }
+  if (e.target.closest('[data-retry-send]')) { deliverOutbox(currentRole); return; }
   if (e.target.closest('#sendBtn')) { sendMessage(); return; }
   const remove = e.target.closest('[data-remove-image]');
   if (remove) { (attachments[currentRole] || []).splice(Number(remove.dataset.removeImage), 1); renderAttachments(); return; }
@@ -547,10 +732,11 @@ document.addEventListener('click', e => {
   const shapeBtn = e.target.closest('[data-create-shape]');
   if (shapeBtn) { setup.shape = Number(shapeBtn.dataset.createShape); renderCreateChoices(); return; }
   const ctab = e.target.closest('[data-config-tab]');
-  if (ctab && ED) { collectConfig(); ED.tab = ctab.dataset.configTab; paintConfig(); return; }
+  if (ctab && ED) { if(ED.saving)return;collectConfig(); ED.tab = ctab.dataset.configTab; paintConfig(); return; }
   const configBtn = e.target.closest('[data-config]');
   if (configBtn) {
     if (configBtn.dataset.config === 'close') $('config').close();
+    else if(configBtn.dataset.config==='save')saveConfig(e);
     else if (configBtn.dataset.config === 'remove') deleteCurrentEdited();
     return;
   }
@@ -562,7 +748,7 @@ document.addEventListener('click', e => {
   if (mode && ED) {
     collectConfig(); const [kind, choice] = mode.dataset.editMode.split(':');
     if (choice === 'default') ED[kind] = null;
-    else ED[kind] = kind === 'tools' ? [...BASIC_TOOLS] : (CAT.skills || []).map(x => x.name);
+    else ED[kind] = kind === 'tools' ? [...new Set((getBot(ED.role)?.activeTools?.map(t=>t.name)||BASIC_TOOLS).filter(n=>!FIXED_TOOLS.includes(n)))] : (CAT.skills || []).map(x => x.name);
     paintConfig(); return;
   }
   if (e.target.closest('[data-config-memory]')) { $('config').close(); window.openMemory?.(ED?.role || currentRole); return; }
@@ -582,14 +768,14 @@ $('quick').onsubmit = async e => {
   $('createDialog').close();
   await refreshState(); currentRole = r.name; localStorage.setItem('pi-bots-role', currentRole);
   openWork = true; localStorage.setItem('pi-bots-panel', 'open');
-  renderAll(true); loadMemoryCount(currentRole);
+  renderAll(true); loadMemoryCount(currentRole); loadTimeline(currentRole);
   if (!r.opened) showNotice(`<span>已创建 ${esc(label)}。${esc(r.error || 'Pi 窗口连接后会自动打开会话。')}</span>`);
   $('text').focus();
 };
 $('cancelCreate').onclick = $('cancelCreate2').onclick = () => $('createDialog').close();
 $('newname').oninput = () => { $('createError').textContent = ''; };
 $('query').oninput = e => { query = e.target.value; renderContacts(); };
-$('text').oninput = e => { drafts[currentRole] = e.target.value; resizeText(); updateSendState(); };
+$('text').oninput = e => { saveDraft(currentRole,e.target.value); resizeText(); updateSendState(); };
 $('text').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); } };
 $('text').onpaste = e => { const files = [...(e.clipboardData?.files || [])].filter(f => /^image\//.test(f.type)); if (files.length) { e.preventDefault(); addImageFiles(files); } };
 $('filePicker').onchange = e => { addImageFiles([...e.target.files]); e.target.value = ''; };
@@ -609,6 +795,7 @@ window.renderSide = renderSide;
 
 // boot
 $('newBtn').innerHTML = ic('new', 20); $('findIcon').innerHTML = ic('find', 16);
+$('openRoster').innerHTML=ic('panel',19); window.addEventListener('resize',paintDrawers);
 $('openPanel').innerHTML = ic('panel', 19); $('attachBtn').innerHTML = ic('new', 16); $('sendBtn').innerHTML = ic('send', 17);
 $('memoryFindIcon').innerHTML = ic('find', 16);
 renderAll(false);

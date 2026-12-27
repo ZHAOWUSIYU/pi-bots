@@ -5,7 +5,7 @@ let stream;
 
 function openStream() {
   const es = new EventSource('/api/stream');
-  for (const type of ['hello', 'error', 'feed', 'feedUpdate', 'bots', 'host', 'team', 'task', 'todo', 'progress', 'reload']) {
+  for (const type of ['hello', 'error', 'feed', 'feedUpdate', 'delta', 'bots', 'host', 'team', 'task', 'todo', 'progress', 'memoryChanged', 'reload']) {
     es.addEventListener(type, e => {
       for (const port of clients) port.postMessage({ type, data: e.data });
     });

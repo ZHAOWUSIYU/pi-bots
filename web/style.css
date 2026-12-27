@@ -300,3 +300,161 @@ dialog::backdrop{background:#1b1c2340}
   #configarea{padding:18px 28px}#botform{grid-template-rows:54px minmax(0,1fr) 62px}.field{margin:10px 0}
   .appearance #big{height:63px}.appearance #big svg{height:63px}.field textarea{min-height:60px}.summary{margin-top:13px}
 }
+
+/* Bot workspace: a direct, compact inspector, keeping chat as the primary surface. */
+body{min-width:0}
+aside{width:clamp(220px,19vw,285px)}
+#work{width:clamp(320px,27vw,396px);background:#fcfcfd;border-color:#e5e6e8}
+#work header{padding:0 15px;gap:7px}
+#work header b{font-size:14px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#work footer{padding:12px 15px;color:#6b717e}
+.botAvatar{position:relative;flex:none;display:inline-flex}
+.botAvatar:after{content:'';position:absolute;bottom:0;right:0;width:10px;height:10px;border:2px solid #f8f8f9;border-radius:50%;background:#9da2a9}
+.botAvatar.online:after{background:#3eae78}.botAvatar.busy:after{background:#de9e38}
+.rosterState{display:block;font-size:10px;color:#767b83;margin-top:3px;line-height:1.2}
+#chatStatus{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#777c83}
+.chatModes{display:flex;align-items:center;padding:6px clamp(12px,2vw,25px);gap:5px;border-bottom:1px solid #f1f1f2;flex:none}
+.chatModes button{font-size:12px;padding:5px 12px;color:#6a6d73}.chatModes button[aria-pressed=true]{background:#ebedf1;font-weight:650;color:#25262a}
+#historyHint{font-size:11px}
+.historyControl{display:flex;align-items:center;justify-content:center;gap:8px;color:#777;font-size:12px;margin-bottom:14px}
+.historyControl button{border:1px solid #dedfe2;justify-content:center}
+.workingNote{display:flex;gap:7px;align-items:center;color:#858a94;font-size:12px;margin:16px 0}
+.pulseDot{width:7px;height:7px;background:#dcac52;border-radius:50%;animation:heartbeat 1.4s infinite}
+@keyframes heartbeat{50%{opacity:.35}}
+.activityRecord{padding:10px 12px;border:1px solid #e7e8eb;border-radius:12px;margin:9px 0;font-size:13px;background:#fcfcfd}
+.activityRecord b{font-size:13px}.activityRecord summary{cursor:pointer;margin-top:5px;color:#515760;overflow-wrap:anywhere}
+.activityText{font-size:13px;color:#424751;white-space:pre-wrap;padding-top:10px}
+#text:focus-visible{outline:0}
+.inspectorTabs{display:flex;flex-wrap:wrap;gap:4px;padding:9px 13px;border-top:1px solid #f0f0f1;border-bottom:1px solid #e8e9ec}
+.inspectorTabs button{font-size:12px;padding:5px 8px;gap:2px;color:#777c85;flex:0 0 auto;border-radius:7px}
+.inspectorTabs button[aria-pressed=true]{background:#e5e8ed;color:#252b33;font-weight:650}
+.inspectorScroll{padding:12px 14px;background:#fcfcfd}
+.inspectorScroll .identity{padding:3px 0 15px}.inspectorScroll .identity h2{font-size:21px;margin:6px 0}
+.statePill{display:inline-block;padding:2px 9px;font-size:11px;color:#666b75;background:#eeeff1;border-radius:20px;margin-top:6px}
+.inspectorCard{background:#fff;border:1px solid #e6e8eb;border-radius:12px;padding:11px 12px;margin:0 0 10px;overflow-wrap:anywhere}
+.inspectorCard>.line{align-items:flex-start;gap:8px;margin-bottom:3px}
+.inspectorCard>.line>b{font-size:13px;font-weight:640;min-width:0}.inspectorCard>.line>small{white-space:nowrap;font-size:10px}
+.inspectorCard .inspectorCard{box-shadow:none;margin:6px 0;background:#f8f9fb;border-color:#eef0f2;padding:8px 9px}
+.inspectorText{white-space:pre-wrap;color:#565d68;font-size:13px;line-height:1.55;margin:6px 0}
+.inspectorRow{display:flex;flex-wrap:wrap;justify-content:space-between;gap:5px;margin-top:7px;color:#434853;line-height:1.45}
+.inspectorRow small{font-size:11px}.inspectorRow span{font-size:12px;max-width:100%;overflow-wrap:anywhere}
+.panelAction{font-size:12px;padding:5px 8px;background:#f2f3f5;border:1px solid #e6e8eb;color:#404955;justify-content:flex-start;margin-top:9px}
+.panelAction:hover{background:#e7e9ed}
+.inspectorStats{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:0 0 10px}
+.stat{border:1px solid #e6e8eb;border-radius:10px;background:#fff;flex-direction:column;align-items:flex-start;gap:3px;padding:9px 11px}
+.stat strong{font-size:19px;line-height:1.25;font-weight:650}.stat small{font-size:11px}
+.inspectorEmpty{font-size:12px;color:#858a94;border:1px dashed #e1e4e8;padding:8px 10px;margin:8px 0;border-radius:8px}
+.inspectorError{font-size:12px;color:#9c482d;margin-bottom:8px}
+#openRoster,#drawerShade{display:none}
+@media(max-width:1100px){
+  #work{position:fixed;right:0;top:0;bottom:0;height:100dvh;max-width:90vw;width:365px;z-index:12;box-shadow:-12px 0 35px #00000012}
+  #drawerShade:not([hidden]){display:block;position:fixed;inset:0;z-index:11;border-radius:0;background:#18202e33}
+  aside{width:245px}
+}
+@media(max-width:760px){
+  #openRoster{display:flex;color:#565d68}
+  .app>aside{display:none}
+  .app.show-roster>aside{display:flex;position:fixed;inset:0 auto 0 0;width:min(290px,84vw);z-index:12;box-shadow:12px 0 35px #0002}
+  main{width:100%}main header{padding:0 10px}#name{max-width:42vw}#chatStatus{max-width:29vw}
+  #messages{padding:0 13px}#composer{padding:8px 12px 12px}.msg{max-width:92%;font-size:14px}
+  #config{width:96vw}#columns{grid-template-columns:110px minmax(0,1fr)}#configarea{padding:12px}
+  #botform footer{gap:4px;padding:7px}#botform footer small{display:none}#botform footer button{min-width:0;padding:7px 9px}
+  .teamTabs{overflow:auto;white-space:nowrap}.teamDialog{width:96vw}.teamForm{grid-template-columns:1fr!important}
+}
+
+/* Consolidated owner review: one status line; direct, scoped resources. */
+.workline{display:flex;align-items:center;gap:7px;padding:6px clamp(14px,2.2vw,38px);min-height:30px;flex:none;font-size:12px;color:#707680;background:#fafafb;border-bottom:1px solid #f2f2f3}
+.workline .quiet{background:#a2a8b1;animation:none}
+.workDetail{margin-left:auto;position:relative;font-size:11px;flex:none}.workDetail summary{cursor:pointer}
+.workDetail[open]>span{position:absolute;right:0;top:22px;z-index:4;width:min(300px,65vw);white-space:pre-wrap;overflow-wrap:anywhere;background:white;border:1px solid #e6e8ea;padding:10px 12px;border-radius:8px;box-shadow:0 6px 16px #0001}
+.modelRow{display:flex;width:100%;justify-content:flex-start;gap:8px;padding:7px 0;background:none}
+.modelRow strong{font-size:14px;font-weight:650;margin-left:auto;overflow-wrap:anywhere}.modelRow small{font-size:11px}
+.modelHint{font-size:10px;color:#8e929b;display:block;text-align:right}
+.countsOnly{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.countsOnly .stat{padding:8px 9px;display:flex;flex-direction:column}
+.countsOnly .stat small{white-space:nowrap;font-size:10px}
+.inspectorTabs{display:flex;flex-wrap:nowrap;gap:2px;padding:9px 11px;justify-content:space-between;overflow-x:auto}
+.inspectorTabs button{font-size:11.5px;padding:5px 7px}
+.roleRules{font-size:12px;margin-top:8px;color:#626870}.roleRules summary{cursor:pointer}
+.scopePill{display:inline-block;padding:2px 7px;font-size:10px;border-radius:20px;background:#eff1f4;color:#626b77;line-height:1.5;margin:3px 0}
+.growthStages{background:#fff;border:1px solid #e6e8eb;border-radius:12px;padding:11px;margin-bottom:10px}
+.growthStages>b{font-size:13px}.growthStage{display:flex;gap:10px;align-items:flex-start;padding:8px 2px;border-bottom:1px solid #f1f2f4}
+.growthStage:last-child{border-bottom:0}.growthStage>i{font-style:normal;font-size:12px;display:grid;place-items:center;background:#eaeef2;width:24px;height:24px;border-radius:50%;flex:none;color:#56606d}
+.growthStage b{display:block;font-size:12px}.growthStage small{display:block;font-size:11px}.growthStage .scopePill{margin-top:3px}
+.resourceIntro{padding:0 0 8px}.resourceIntro h3{margin:2px 0 3px}.resourceIntro p{margin:4px 0;font-size:13px;color:#6c717b}
+.resourceTabs{display:flex;gap:5px;flex-wrap:wrap;padding:5px 0 10px}
+.resourceTabs button{padding:6px 11px;border:1px solid #e6e8ea;border-radius:9px;font-size:12px;color:#555b66}
+.resourceTabs button[aria-pressed=true]{background:#edf0f3;border-color:#dce0e4;color:#252a33;font-weight:650}
+.resourcePolicy{border:1px solid #e3e7ed;border-radius:12px;background:#f8f9fb;padding:10px 12px;margin-bottom:12px;line-height:1.5}
+.resourcePolicy b{font-size:13px}.resourcePolicy p{font-size:12px;margin:4px 0;color:#646c78}.resourcePolicy small{font-size:11px}
+.resourceItem{border:1px solid #e8e9ec;border-radius:12px;padding:9px 12px;margin:0 0 10px;background:#fff}
+.resourceItem b{font-size:13px;overflow-wrap:anywhere}.resourceItem p{font-size:12px;margin:3px 0 7px;color:#707680}
+.resourceGroup{font-size:13px;color:#59616e;margin:10px 0 6px}
+.assignmentList{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+.assignment{display:flex;gap:4px;flex-direction:column;align-items:flex-start;border:1px solid #edf0f2;padding:5px 7px;background:#fafafb;min-width:0}
+.assignment>span{display:flex;gap:4px;font-size:12px;align-items:center}.assignment>small{font-size:10px;white-space:normal}.assignment>svg{display:none}
+.teamTabs{overflow-x:auto;white-space:nowrap}.teamTabs button{flex:none}
+/* Focused contextual edit dialogs, not a separate all-in-one Bot settings page. */
+#config.contextEdit{width:min(620px,92vw);height:min(645px,90dvh)}
+#config.contextEdit #columns{display:block;overflow:hidden}
+#config.contextEdit #configarea{height:100%;overflow:auto;padding:20px 26px}
+#config.contextEdit #botform header b{font-size:15px}
+/* Owner home: concise exception-driven cockpit in the existing My Space surface. */
+.cockpitHero{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-bottom:8px}
+.cockpitHero h3{font-size:20px;margin:0 0 4px}.cockpitHero p{font-size:12px;margin:0;color:#6e7480}
+.cockpitMetrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:6px 0 12px}
+.cockpitMetrics>div{border:1px solid #e8eaed;border-radius:10px;background:#f9fafb;padding:8px 11px}
+.cockpitMetrics strong{display:block;font-size:20px;font-weight:650;line-height:1.25}.cockpitMetrics small{font-size:11px}
+.cockpitGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}
+.cockpitCard{border:1px solid #e7e9ec;border-radius:12px;padding:10px 12px;background:white;min-width:0}
+.cockpitCard>.line{margin-bottom:6px}.cockpitCard>.line>b{font-size:14px}.cockpitCard>.line>button{margin-left:auto}
+.cockpitGo{font-size:11px;color:#66717e;padding:4px 6px;white-space:nowrap}
+.cockpitIssue,.cockpitBot{width:100%;justify-content:flex-start;text-align:left;gap:8px;padding:7px 2px;border-radius:5px;border-bottom:1px solid #f2f3f4}
+.cockpitIssue:last-child,.cockpitBot:last-child{border-bottom:0}.cockpitIssue>span:first-child,.cockpitBot>span:nth-child(2){flex:1;min-width:0}
+.cockpitIssue b,.cockpitBot b{display:block;font-size:12px;line-height:1.4;overflow-wrap:anywhere}
+.cockpitIssue small,.cockpitBot small{font-size:10px;display:block;line-height:1.35;color:#777e88}
+.cockpitBot>.statePill{white-space:nowrap;font-size:10px;padding:2px 6px;margin:0}.cockpitBot>.statePill.warn{background:#fff1dd;color:#945e1a}
+.progressBar{width:45px;height:5px;background:#edf0f4;border-radius:9px;overflow:hidden;flex:none}.progressBar i{display:block;background:#64b58d;height:100%}
+.cockpitLinks{display:flex;flex-wrap:wrap;gap:5px}.cockpitLinks button{font-size:11px;padding:4px 6px;border:1px solid #e6e8ed;background:#f9fafb}
+.cockpitCard .muted{font-size:12px;color:#777e88;line-height:1.45;margin:5px 0}
+
+/* Third review: seven concise read-only tabs, one contextual editor. */
+.inspectorEdit{font-size:12px;padding:5px 11px;color:#525963;border:1px solid #dfe2e6;background:#fff;font-weight:600}
+.inspectorEdit:hover{background:#f0f2f4}
+.readInspector{padding:10px 15px;background:#fff}
+.readInspector .identity{padding:0 0 12px}
+.readSection{margin:0 0 10px;padding:9px 0;border-bottom:1px solid #edf0f2}
+.readSection h3{font-size:13px;font-weight:650;margin:0 0 8px;color:#25292f}
+.summaryLine{display:flex;align-items:baseline;gap:8px;justify-content:space-between;min-height:23px;line-height:1.45;color:#373d46;padding:3px 0}
+.summaryLine small{font-size:12px;color:#858a93;flex:none}.summaryLine span{font-size:12.5px;text-align:right;overflow-wrap:anywhere;min-width:0}
+.summaryLine em{font-style:normal;font-size:10px;color:#a0a4ac;flex:none}
+.rulePreview{padding:6px 0 2px}.rulePreview small{font-size:12px;color:#858a93}.rulePreview p,.readText{font-size:12.5px;margin:5px 0;color:#515862;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere}
+.readStats{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;margin:12px 0 6px}
+.readStat{border:1px solid #eaebee;border-radius:9px;padding:8px 9px;background:#fafbfc}
+.readStat strong{display:block;font-size:18px;font-weight:600;line-height:1.25}.readStat small{font-size:11px;color:#7b8089}
+.readHero{text-align:left;padding:12px 0;border-bottom:1px solid #eef0f2}
+.readHero small{display:block;font-size:12px;color:#868b95}.readHero strong{display:inline-block;font-size:32px;line-height:1.35;letter-spacing:-.3px;margin-right:8px}
+.readHero span{font-size:13px;color:#4d5560}.readHero p{font-size:11px;color:#7d848e;margin:2px 0}
+.reflectionSteps{padding:0;list-style:none;margin:0}.reflectionSteps li{display:flex;justify-content:space-between;gap:7px;font-size:12px;padding:7px 0}
+.reflectionSteps li small{font-size:11px;color:#858a93}.readHint{font-size:11px;color:#828993;line-height:1.55}
+.minimalMetrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cockpitSecondary{display:flex;gap:6px;margin-top:14px}
+
+/* A single management window with seven distinct panels and a stable left rail. */
+#config.management{width:min(880px,94vw);height:min(700px,92dvh);max-height:94dvh}
+#config.management #botform{display:grid;grid-template-rows:58px minmax(0,1fr) 62px;height:100%}
+#config.management #columns{display:grid;grid-template-columns:175px minmax(0,1fr);min-height:0}
+#config.management #sections{padding:16px 9px;border-right:1px solid #eceef0;background:#fafbfc;overflow:auto}
+#config.management #sections .nav{display:flex;width:100%;justify-content:flex-start;gap:9px;font-size:14px;margin:2px 0;padding:10px 13px;color:#666e78}
+#config.management #sections .nav.active{background:#e9ebef;color:#222831;font-weight:650}
+#config.management #mini{margin:0 5px 15px}
+#config.management #configarea{min-height:0;overflow:auto;padding:20px 27px}
+#config.management #configarea.memoryEmbedded{padding:0;overflow:hidden}
+#config.management #configarea .readSection{padding:12px 0}
+#config.management #configarea .readSection h3{font-size:15px}
+#config.management #configarea .summaryLine small,#config.management #configarea .summaryLine span{font-size:13px}
+#memory.embeddedMemory{width:100%;height:100%;display:flex;flex-direction:column;border:0;border-radius:0;background:#fff;box-shadow:none;padding:13px 0 0}
+#memory.embeddedMemory .memHead{padding:5px 28px 4px}
+#memory.embeddedMemory #memoryFace,#memory.embeddedMemory #memoryOwner,#memory.embeddedMemory [data-mem="close"],#memory.embeddedMemory #memoryTabs{display:none!important}
+#memory.embeddedMemory .memTools{min-height:43px}
+#memory.embeddedMemory #memoryRows{padding-top:3px}
+#memory.embeddedMemory .memFoot{min-height:45px}

@@ -1,0 +1,30 @@
+import assert from "node:assert/strict";
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+const root=fs.mkdtempSync(path.join(os.tmpdir(),"pi-lazy-")),config=path.join(root,"config.json");
+fs.writeFileSync(config,'{"modules":{}}');
+const hub=spawn(process.execPath,[fileURLToPath(new URL("../hub.mjs",import.meta.url))],{env:{...process.env,BOT_HUB_CONFIG:config,BOT_HUB_PORT:"0",BOT_HUB_DATA:path.join(root,"data"),BOT_HUB_DEFS:path.join(root,"bots")},stdio:["ignore","pipe","inherit"]});
+try{
+ const [line]=await once(hub.stdout,"data",{signal:AbortSignal.timeout(5000)}),base=String(line).match(/http:\/\/127\.0\.0\.1:\d+\//)[0]+"api/";
+ const api=async(route,body)=>(await fetch(base+route,{signal:AbortSignal.timeout(3000),...(body&&{method:"POST",body:JSON.stringify(body)})})).json();
+ for(let i=0;i<8;i++)assert((await api("bot/create",{name:"bot-"+i,prompt:"Fixture bot",tools:["read"]})).ok);
+ const initial=await api("host/hello",{sid:"native-launcher",lazy:true});
+ assert.deepEqual(initial.opened,[]);
+ assert.equal((await api("state")).bots.length,10);
+ assert((await api("state")).bots.every(b=>!b.alive&&!b.opening));
+ const s=await api("send",{to:"bot-3",text:"wake one"});
+ assert(s.ok&&s.held);
+ const {cmds}=await api("host/poll?sid=native-launcher");
+ assert.deepEqual(cmds.map(c=>[c.op,c.name]),[["open","bot-3"]]);
+ await api("hello",{sid:"only-one",role:"bot-3",ackV1:true});
+ assert.equal((await api("poll?sid=only-one&wait=50")).messages[0].text,"wake one");
+ assert.equal((await api("state")).bots.filter(b=>b.alive).length,1);
+ const added=await api("bot/create",{name:"new-bot",prompt:"Fixture"});assert(added.ok&&!added.opened);
+ assert((await api("bot/open",{name:"new-bot"})).ok);
+ assert.deepEqual((await api("host/poll?sid=native-launcher")).cmds.map(c=>c.name),["new-bot"]);
+ console.log("ok: ten persistent Bot definitions, zero eager launches, only addressed Bot wakes, explicit open and queue delivery");
+}finally{hub.kill("SIGKILL");await once(hub,"exit");fs.rmSync(root,{recursive:true,force:true});}
