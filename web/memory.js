@@ -3,27 +3,36 @@
   const modal = $('memory'), list = $('memoryRows'), search = $('memorySearch');
   const labels = { name: '称呼', timezone: '时区' };
   const kinds = { memory: '记住的事', lesson: '工作经验' };
-  let role = '', rows = [], tab = 'memory', editing = null, expanded = null, searchOpen = false, generation = 0, busy = false;
+  let role = '', rows = [], tab = 'memory', entryTab='memory', editing = null, expanded = null, searchOpen = false, generation = 0, busy = false;
   const btn = (action, label, cls = '') => `<button type="button" data-mem="${action}" class="${cls}">${label}</button>`;
   const shared = r => r.scope === 'shared';
   const privateRows = kind => rows.filter(r => !shared(r) && r.kind === kind);
   const dateOf = t => new Date(t).toLocaleDateString('zh-CN');
   const sourceOf = r => r.source === 'bot' ? name(role) + ' 整理' : r.source === 'user' ? '你告诉它的' : '你添加的';
-  function changed() {
-    window.dispatchEvent(new CustomEvent('memory-changed', { detail: { role } }));
+  function changed(target=role){window.dispatchEvent(new CustomEvent('memory-changed',{detail:{role:target}}));}
+  function unmount(){
+    generation++; role=''; rows=[]; editing=null; expanded=null; busy=false; list.replaceChildren(); search.value='';
+    modal.hidden=true; document.body.append(modal);
   }
-  function openMemory(target) {
-    if (!target || !getBot(target)) return;
-    if (typeof clearNotice === 'function') clearNotice();
-    generation++;
-    if (modal.open) modal.close();
-    role = target; rows = []; tab = 'memory'; editing = null; expanded = null; searchOpen = false; search.value = '';
-    $('memoryFace').innerHTML = face(getBot(role), 29);
-    $('memoryOwner').textContent = name(role);
-    $('memoryError').textContent = '';
-    paint(); $('memoryRows').innerHTML = '<div class="m-empty">正在读取…</div>';
-    modal.showModal(); load();
+  function mountMemory(target,start,container){
+    if(!target||!getBot(target)||!container)return;
+    generation++;role=target;rows=[];entryTab=start==='lesson'?'lesson':'memory';tab=entryTab;editing=null;expanded=null;searchOpen=false;search.value='';busy=false;
+    container.append(modal);modal.hidden=false;modal.classList.add('embeddedMemory');
+    $('memoryTitle').textContent=entryTab==='lesson'?'工作经验':'私人记忆';
+    $('memoryFace').innerHTML=face(getBot(role),29);$('memoryOwner').textContent=name(role);$('memoryError').textContent='';
+    $('memoryTabs').hidden=true;
+    let summary=$('experienceSummary');
+    if(!summary){summary=document.createElement('div');summary.id='experienceSummary';summary.className='experienceSummary';modal.insertBefore(summary,$('memoryRows'));}
+    summary.hidden=entryTab!=='lesson';
+    paint();list.innerHTML='<div class="m-empty">正在读取…</div>';load();
   }
+  function openMemory(target,start='memory'){
+    if(!target||!getBot(target))return;
+    if(typeof clearNotice==='function')clearNotice();
+    openConfig(start==='lesson'?'lesson':'memory',target);
+  }
+  window.mountBotMemory=mountMemory;
+  window.unmountBotMemory=()=>{if(modal.parentElement?.id==='configarea')unmount();};
   async function load() {
     const epoch = generation;
     busy = true; $('memoryError').textContent = '';
@@ -43,6 +52,7 @@
     $('memoryFind').hidden = profile || !searchOpen;
     document.querySelector('#memory [data-mem=add]').hidden = profile;
     const profileBtn = document.querySelector('#memory [data-mem=profile]');
+    profileBtn.hidden=entryTab==='lesson';
     profileBtn.textContent = profile ? '返回记忆' : '共享称呼和时区';
     $('memoryHint').textContent = profile ? '只有称呼和时区跨 Bot 共享' : `只对 ${name(role)} 生效`;
     const err = $('memoryError'); if (!profile) err.textContent = '';
@@ -69,15 +79,15 @@
   }
   async function saveNote(e) {
     e.preventDefault();
+    if(busy)return;
     const text = $('m-body').value.trim();
     if (!text) { $('m-local-error').textContent = '请先写下内容'; return; }
     if (privateRows(tab).some(r => r.id !== editing && r.text.trim() === text)) { $('m-local-error').textContent = '已经记过这条了'; return; }
     const row = rows.find(r => r.id === editing);
     const body = { role, action: row ? 'edit' : 'add', kind: tab, text };
     if (row) { body.id = row.id; body.version = row.version; }
-    const r = await post('/api/memory', body);
-    if (!r.ok) { $('m-local-error').textContent = r.error || '保存失败'; return; }
-    await load(); changed();
+    const epoch=generation,target=role;busy=true;const r=await post('/api/memory',body);if(r.ok)changed(target);
+    if(epoch!==generation)return;busy=false;if(!r.ok){$('m-local-error').textContent=r.error||'保存失败';return;}await load();
   }
   function paintProfile() {
     const profile = rows.filter(shared);
@@ -92,59 +102,50 @@
       if (!value) return;
       if (kind === 'timezone' && !confirm(`把时区「${value}」共享给所有个人 Bot？`)) return;
       const r = profile.find(x => x.kind === kind);
-      const res = await post('/api/memory', { role, action: 'profile', kind, id: r?.id, version: r?.version || 0, text: value, confirmAll: true });
-      if (!res.ok) { $('memoryError').textContent = res.error || '保存失败'; return; }
-      await load(); changed();
+      if(busy)return;const epoch=generation,target=role;busy=true;const res=await post('/api/memory',{role:target,action:'profile',kind,id:r?.id,version:r?.version||0,text:value,confirmAll:true});
+      if(res.ok)changed(target);if(epoch!==generation)return;busy=false;if(!res.ok){$('memoryError').textContent=res.error||'保存失败';return;}await load();
     });
   }
   search.oninput = () => { if (tab !== 'profile' && !editing) paint(); };
-  modal.onclose = () => { generation++; role = ''; rows = []; editing = null; expanded = null; list.replaceChildren(); search.value = ''; };
   modal.onclick = async e => {
-    if (e.target === modal) {
-      const box = modal.getBoundingClientRect();
-      if (e.clientX < box.left || e.clientX > box.right || e.clientY < box.top || e.clientY > box.bottom) modal.close();
-      return;
-    }
     const el = e.target.closest('[data-mem]'); if (!el) return;
     const [action, id] = el.dataset.mem.split(':');
-    if (action === 'close') return modal.close();
+    if (action === 'close') return;
     if (busy) return;
     $('memoryError').textContent = '';
     if (action === 'memory' || action === 'lesson') {
       tab = action; editing = null; expanded = null; search.value = ''; paint(); $('memoryRows').scrollTop = 0; return;
     }
     if (action === 'search') {
-      if (tab === 'profile') { tab = 'memory'; searchOpen = true; paint(); search.focus(); return; }
+      if (tab === 'profile') { tab = entryTab; searchOpen = true; paint(); search.focus(); return; }
       searchOpen = !searchOpen; if (!searchOpen) search.value = ''; paint(); if (searchOpen) search.focus();
       return;
     }
-    if (action === 'add') { tab = tab === 'profile' ? 'memory' : tab; search.value = ''; editing = 'add'; expanded = null; paint(); return; }
+    if (action === 'add') { tab = tab === 'profile' ? entryTab : tab; search.value = ''; editing = 'add'; expanded = null; paint(); return; }
     if (action === 'row') { expanded = id === expanded ? null : id; editing = null; paint(); return; }
     if (action === 'edit') { expanded = id; editing = id; paint(); return; }
     if (action === 'cancel') { editing = null; paint(); return; }
     if (action === 'forget') {
       const row = rows.find(r => r.id === id);
       if (!row || !confirm(`让 ${name(role)} 忘记这条内容？原聊天记录不会被删除。`)) return;
-      const r = await post('/api/memory', { role, action: 'forget', id: row.id, version: row.version });
-      if (!r.ok) { $('memoryError').textContent = r.error || '没有删除成功'; return; }
-      editing = null; expanded = null; await load(); changed(); return;
+      const epoch=generation,target=role;busy=true;const r=await post('/api/memory',{role:target,action:'forget',id:row.id,version:row.version});if(r.ok)changed(target);
+      if(epoch!==generation)return;busy=false;if(!r.ok){$('memoryError').textContent=r.error||'没有删除成功';return;}editing=null;expanded=null;await load();return;
     }
-    if (action === 'profile') { editing = null; expanded = null; search.value = ''; tab = tab === 'profile' ? 'memory' : 'profile'; paint(); return; }
+    if (action === 'profile') { editing = null; expanded = null; search.value = ''; tab = tab === 'profile' ? entryTab : 'profile'; paint(); return; }
     if (action === 'forgetShared') {
       const row = rows.find(r => r.id === id);
       if (!row || !confirm(`从所有 Bot 的共享资料中移除「${row.text}」？`)) return;
-      const r = await post('/api/memory', { role, action: 'forget', id: row.id, version: row.version, confirmAll: true });
-      if (!r.ok) { $('memoryError').textContent = r.error || '没有移除成功'; return; }
-      await load(); changed();
+      const epoch=generation,target=role;busy=true;const r=await post('/api/memory',{role:target,action:'forget',id:row.id,version:row.version,confirmAll:true});if(r.ok)changed(target);
+      if(epoch!==generation)return;busy=false;if(!r.ok){$('memoryError').textContent=r.error||'没有移除成功';return;}await load();
     }
   };
   window.openMemory = openMemory;
   window.botMemoryResult = (target, result) => {
-    if (result.open) { openMemory(target); return; }
+    if (result.open) { if(target===currentRole)openMemory(target); return; }
     if (typeof showNotice !== 'function') return;
     const message = result.ok ? `${name(target)} · ${result.message || '已保存'}` : (result.error || '没有保存');
-    showNotice(`<span>${esc(message)}</span>${result.ok ? `<button type="button" data-open-memory="${esc(target)}">查看记忆</button>` : ''}`, !result.ok);
-    if (result.ok) changed();
+    if(target===currentRole)showNotice(`<span>${esc(message)}</span>${result.ok ? `<button type="button" data-open-memory="${esc(target)}">查看记忆</button>` : ''}`, !result.ok);
+    if (result.ok) window.dispatchEvent(new CustomEvent('memory-changed',{detail:{role:target}}));
   };
   document.addEventListener('click', e => {
     const el = e.target.closest('[data-open-memory]');

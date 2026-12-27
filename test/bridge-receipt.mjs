@@ -19,6 +19,7 @@ export async function testBridge(base, previous, spool) {
 		}
 	});
 	const old = process.env.BOT_HUB_PORT;
+	const priorScope=process.env.PI_BOTS_SCOPED_RAG;process.env.PI_BOTS_SCOPED_RAG="boss";
 	process.env.BOT_HUB_PORT = new URL(base).port;
 	const { default: bridge } = await import(url.href);
 	hooks.deregister();
@@ -52,7 +53,7 @@ export async function testBridge(base, previous, spool) {
 		for (let i = 0; i < 100 && (!rejected || remaining() > 1); i++) await sleep(20);
 		assert.equal(rejected, true);
 		assert.equal(remaining(), 1);
-		assert.equal(entries.length, 2);
+		assert.equal(entries.filter(e=>e.customType==="bot-bridge-receipt-v1").length, 1);
 		// A new arrival triggers an immediate poll including the rejected item.
 		await fetch(base + "send", { method: "POST", body: JSON.stringify({ to: "boss", text: "trigger" }) });
 		for (let i = 0; i < 100 && remaining(); i++) await sleep(20);
@@ -88,5 +89,6 @@ export async function testBridge(base, previous, spool) {
 		console.log("ok: bridge re-acks saved receipt and retries rejected work");
 	} finally {
 		handlers.session_shutdown();
+		if(priorScope===undefined)delete process.env.PI_BOTS_SCOPED_RAG;else process.env.PI_BOTS_SCOPED_RAG=priorScope;
 	}
 }

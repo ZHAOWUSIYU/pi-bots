@@ -11,7 +11,7 @@
 </head>
 <body>
 <div class="app" id="app">
-  <aside>
+  <aside id="roster" aria-label="Bot 列表">
     <header><b>Pi Bots</b><button id="newBtn" class="push" title="新建 Bot" aria-label="新建 Bot"></button></header>
     <label id="find"><span id="findIcon"></span><input id="query" type="search" placeholder="搜索" aria-label="搜索会话" autocomplete="off"></label>
     <div id="contacts"></div>
@@ -22,9 +22,13 @@
   </aside>
   <main>
     <header>
+      <button id="openRoster" data-act="roster" aria-label="Bot 列表" title="Bot 列表"></button>
       <button id="name" data-act="panel" title="打开或收起个人空间"></button>
+      <span id="chatStatus" class="chatStatus" role="status"></span>
       <button id="openPanel" class="push" data-act="panel" title="打开个人空间" aria-label="打开个人空间"></button>
     </header>
+    <div id="workline" class="workline" role="status" hidden></div>
+    <span id="historyHint" hidden></span>
     <div id="messages"><div id="stream"></div></div>
     <div id="composer">
       <div id="memoryNotice" class="notice" role="status" hidden></div>
@@ -36,7 +40,8 @@
       </div>
     </div>
   </main>
-  <section id="work" hidden></section>
+  <section id="work" aria-label="当前 Bot 的个人空间" hidden></section>
+  <button id="drawerShade" data-act="close-drawers" aria-label="关闭侧栏" hidden></button>
 </div>
 
 <dialog id="createDialog" class="createDialog" aria-labelledby="createTitle">
@@ -53,7 +58,7 @@
 
 <dialog id="config" aria-label="Bot 设置"></dialog>
 
-<dialog id="memory" aria-labelledby="memoryTitle">
+<section id="memory" aria-labelledby="memoryTitle" hidden>
   <div class="memHead">
     <span id="memoryFace"></span>
     <h2 id="memoryTitle" tabindex="-1" autofocus>记忆</h2>
@@ -74,7 +79,7 @@
     <span id="memoryHint">只对当前 Bot 生效</span>
     <button type="button" data-mem="profile">共享称呼和时区</button>
   </div>
-</dialog>
+</section>
 
 <dialog id="teamDialog" class="teamDialog" aria-labelledby="teamTitle">
   <div class="teamHead">
@@ -82,9 +87,9 @@
     <button type="button" class="push iconBtn" data-team="close" aria-label="关闭">×</button>
   </div>
   <nav class="teamTabs" id="teamTabs">
+    <button type="button" data-tab="overview">总览</button>
     <button type="button" data-tab="todos">需要你决定<span id="todoCount"></span></button>
     <button type="button" data-tab="tasks">任务<span id="taskCount"></span></button>
-    <button type="button" data-tab="projects">项目</button>
     <button type="button" data-tab="schedules">自动任务</button>
     <button type="button" data-tab="removed" id="removedTab" hidden>已删除<span id="removedCount"></span></button>
   </nav>
