@@ -219,3 +219,73 @@ test("production parser auto-import is exact and adapter leaves the legacy files
   assert.deepEqual(fs.readFileSync(f.file("docs-verify")),before);
   assert.deepEqual(fs.readdirSync(f.memoryRoot).sort(),["experience","system"]);
 });
+
+test("reflection run sees strictly authorized source IDs; multi-source evidence freshness survives restart",async t=>{
+  const f=await fixture(t),g1=f.grant();const t2=f.task("neo"),t3=f.task("neo");
+  f.put("second-verify",{body:"Another verified example."});f.put("third-verify",{body:"Third valid independent experience."});
+  const g2=f.grant("neo",t2.id,"second-verify"),g3=f.grant("neo",t3.id,"third-verify");
+  const run={taskId:randomUUID(),projectId:f.projectId,grantIds:[g1.id,g2.id],reads:[],artifacts:[]};
+  const invoke=req=>f.growth.session("sid-neo",req,run);
+  const context=checkOk(invoke({action:"reflectionContext"}));assert.deepEqual(context.grants.map(x=>x.grantId),run.grantIds);
+  checkOk(invoke({action:"readExperience",grantId:g1.id}));run.reads.push(g1.id);checkOk(invoke({action:"readExperience",grantId:g2.id}));run.reads.push(g2.id);
+  denied(invoke({action:"readExperience",grantId:g3.id}));
+  denied(invoke({action:"list"}));
+  denied(invoke({action:"propose",grantId:g1.id,supportingGrantIds:[g3.id],skill:"unapproved-extra",reflection}));
+  const themeRequest={action:"upsertTheme",title:"Evidence-based verification",summary:"Compare documented results against source.",conflicts:[],grantIds:[g1.id,g2.id]};
+  denied(f.growth.session("sid-neo",themeRequest));denied(f.growth.owner(themeRequest));
+  const created=checkOk(invoke(themeRequest)).theme;
+  const old={id:created.id,revision:created.revision};
+  denied(invoke({...themeRequest,...old,grantIds:[g2.id]}));
+  denied(invoke({...themeRequest,...old,revision:created.revision-1}));
+  const proposed=checkOk(invoke({action:"propose",grantId:g1.id,supportingGrantIds:[g2.id],skill:"multi-verify",reflection})).candidate;
+  assert.equal(proposed.supplementalSources.length,1);
+  const assigned=f.assign(proposed),review=checkOk(f.growth.session("sid-echo",{action:"get",id:assigned.id})).candidate;
+  assert.equal(review.sourceCount,2);
+  const validated=f.validate(assigned);
+  f.growth=openSuperGrowth(f.options);
+  assert.equal(checkOk(f.growth.owner({action:"get",id:validated.id})).candidate.proposalHash,proposed.proposalHash);
+  f.put("second-verify",{body:"Source changed after independent check."});
+  denied(f.growth.owner({action:"approve",id:validated.id,revision:validated.revision,confirm:true}));
+  const publicThemes=checkOk(f.growth.session("sid-neo",{action:"listThemes"})).themes;
+  assert(!publicThemes.some(x=>x.summary===themeRequest.summary),"stale evidence-derived summary still visible to Bot");
+});
+
+test("rollback to disabled cannot migrate an existing skill slug across projects",async t=>{
+  const f=await fixture(t);const g1=f.grant(),v1=f.approve(f.validate(f.assign(f.propose(g1,"project-skill"))));
+  checkOk(f.growth.owner({action:"rollback",role:"neo",skill:"project-skill",revision:v1.skill.revision,version:0,confirm:true}));
+  const otherId=randomUUID();
+  const t2=f.task("neo","done",otherId);
+  f.options.hasProjectAccess=(r,p)=>["neo","echo","atlas"].includes(r)&&[f.projectId,otherId].includes(p);
+  f.growth=openSuperGrowth(f.options);
+  f.put("other-verify",{scope:"Other Project",body:"Other project experience."});
+  const g2=f.grant("neo",t2.id,"other-verify","Other Project");
+  const r={taskId:randomUUID(),projectId:otherId,grantIds:[g2.id],reads:[g2.id],artifacts:[]};
+  checkOk(f.growth.session("sid-neo",{action:"readExperience",grantId:g2.id},r));
+  denied(f.growth.session("sid-neo",{action:"propose",grantId:g2.id,skill:"project-skill",reflection},r));
+});
+
+test("supplementary evidence order does not duplicate same proposal",async t=>{
+  const f=await fixture(t);const g1=f.grant();const t2=f.task("neo"),t3=f.task("neo");
+  f.put("second-verify");f.put("third-verify");
+  const g2=f.grant("neo",t2.id,"second-verify"),g3=f.grant("neo",t3.id,"third-verify");
+  const run={taskId:randomUUID(),projectId:f.projectId,grantIds:[g1.id,g2.id,g3.id],reads:[g1.id,g2.id,g3.id],artifacts:[]};
+  const propose=xs=>checkOk(f.growth.session("sid-neo",{action:"propose",grantId:g1.id,supportingGrantIds:xs,skill:"order-dedup",reflection},run));
+  const a=propose([g2.id,g3.id]),b=propose([g3.id,g2.id]);
+  assert.equal(a.candidate.id,b.candidate.id);assert.equal(b.duplicate,true);
+});
+
+test("new Dream explicit review and kind are honored even through older installed parser",async t=>{
+  const f=await fixture(t);
+  const decorate=(id,lines)=>{
+    f.put(id);
+    fs.writeFileSync(f.file(id),fs.readFileSync(f.file(id),"utf8").replace(/^---\n/,"---\n"+lines+"\n"));
+  };
+  decorate("pending-dream","review: pending\nkind: procedure");
+  assert.equal(checkOk(f.growth.owner({action:"inspectExperience",experienceId:"pending-dream"})).experience.verifiedForGrowth,false);
+  decorate("fact-dream","review: verified\nkind: fact\ntopic: deployment");
+  const e=checkOk(f.growth.owner({action:"inspectExperience",experienceId:"fact-dream"})).experience;
+  assert.equal(e.kind,"fact","old parser dropped explicit raw Dream kind");
+  assert.equal(e.topic,"deployment");
+  const g=f.grant("neo",f.taskNeo.id,"fact-dream");
+  denied(f.growth.session("sid-neo",{action:"propose",grantId:g.id,skill:"fact-is-not-procedure",reflection}));
+});

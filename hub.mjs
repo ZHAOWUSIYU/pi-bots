@@ -1,5 +1,5 @@
 import { botState, registerSession } from "./lib/state.mjs";
-import { admitSchedule,checkDelegation,checkManualTask,autonomyTaskGate,findAutomationTask,reserveTool,markAutomationBlocked,publicAutomation,autonomyFor } from "./lib/autonomy.mjs";
+import { authorizeSchedule,admitSchedule,checkDelegation,checkManualTask,autonomyTaskGate,findAutomationTask,reserveTool,markAutomationBlocked,publicAutomation,autonomyFor } from "./lib/autonomy.mjs";
 import { changeTask, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
@@ -313,7 +313,7 @@ let team = saved.team ?? { projects: [], schedules: [] };
 let growth = null, growthError = "未配置原 memory-rag 路径";
 const memoryRoot=process.env.BOT_MEMORY_RAG_ROOT || CFG.memoryRagRoot;
 const growthOwnerToken=process.env.BOT_GROWTH_OWNER_TOKEN||"";
-const growthEnrollments=new Map();
+const growthEnrollments=new Map(),growthPermits=new Map();
 // Native standalone launcher is in the same trusted Hub process. Tickets are role-bound
 // and never sent through public state or catalog.
 export function enrollGrowthWorker(role){
@@ -338,13 +338,39 @@ if(memoryRoot) try {
 		hasProjectAccess:(role,id)=>!!team.projects.find(p=>p.id===id&&p.roles.includes(role))});
 	growthError="";
 } catch(e){growthError="原 memory-rag 不可用；请检查配置与经验目录";console.error("growth:",e.message);}
+function reflectionSourceCheck(role,r,projectId){
+	if(!growth||!r)return false;
+	const valid=growth.reflectionSources(role,r.grantIds,projectId);
+	return valid.ok&&JSON.stringify(valid.sources)===JSON.stringify(r.sources);
+}
+function reflectionRuntime(b){
+	return !!(b&&sameSecret(b.growthEnrollment,growthEnrollments.get(b.role))&&b.growthSessionKey&&b.reflectionV1===1);
+}
+function reflectionAccess(task,bot,{reserved=false}={}){
+	const a=task?.automation;
+	if(a?.impact!=="reflection-proposal"||task.role!==bot?.role||!reflectionRuntime(bot)||
+		!task.ownerSid||task.ownerSid!==bot.sid||!reflectionSourceCheck(task.role,a.reflection,task.projectId))return {ok:false,reason:"反思授权、证据或接收会话不可用"};
+	const checkTask=reserved?{...task,automation:{...a,usedToolCalls:Math.max(0,a.usedToolCalls-1)}}:task;
+	return autonomyTaskGate(checkTask,team,{roles:availableRoles(),now:now()});
+}
+function reflectionInfo(role){
+	const schedules=team.schedules.filter(s=>s.role===role&&s.reflection).slice(0,5).map(s=>{
+		const previous=tasks.find(t=>t.scheduleId===s.id);
+		const unchanged=previous?.status==="done"&&!previous.cancelledAt;
+		return {id:s.id,nextAt:s.nextAt,minutes:s.minutes,limit:s.limit,runs:s.runs,paused:s.paused,grantCount:s.reflection.grantIds.length,
+			state:s.paused?"已暂停":previous&&previous.status!=="done"?({queued:"已排队",received:"Pi 已接收",running:"反思中",review:"等待验收",blocked:"已阻塞"}[previous.status]||"等待处理"):s.runs>=s.limit?"已完成":!reflectionSourceCheck(role,s.reflection,s.projectId)?"经验授权已变更，待复核":unchanged?"来源未变，等待新授权":"等待受控运行",expiresAt:s.authorization?.expiresAt};
+	});
+	const recent=tasks.find(t=>t.role===role&&t.automation?.impact==="reflection-proposal");
+	return {schedules,recent:recent?{id:recent.id,status:recent.cancelledAt?"cancelled":recent.status,updatedAt:recent.updatedAt,createdAt:recent.createdAt,checkpoint:recent.checkpoint||"",result:growth?.runResult(recent.id)}:null};
+}
 function growthSummary(role){
-	if(!growth)return {enabled:false,reason:growthError};
+	if(!growth)return {enabled:false,reason:growthError,reflection:reflectionInfo(role)};
 	const r=growth.owner({action:"list",role});
 	if(!r.ok)return {enabled:false,reason:r.error};
 	const c=r.candidates||[],skills=r.skills||[];
 	return {enabled:true,ownerMutation: growthOwnerToken.length>=32,grants:r.grants?.length||0,candidates:c.length,validated:c.filter(x=>["validated","approved"].includes(x.status)).length,
-		published:skills.filter(x=>x.activeVersion>0).length,updatedAt:Math.max(0,...c.map(x=>x.updatedAt||0))||null};
+		published:skills.filter(x=>x.activeVersion>0).length,updatedAt:Math.max(0,...c.map(x=>x.updatedAt||0))||null,
+		themes:(growth.owner({action:"listThemes",role}).themes||[]).length,reflection:reflectionInfo(role)};
 }
 seq = Math.max(seq, saved.seq);
 function snapshot(entries, nextTasks = tasks, nextReceipts = receipts) {
@@ -358,7 +384,7 @@ function availableRoles() {
 }
 function tickSchedules() {
 	for(const t of tasks) if(["queued","received","running"].includes(t.status)&&t.automation){
-		const permit=autonomyTaskGate(t,team,{roles:availableRoles(),now:now()});
+		const permit=t.automation?.reflection&&!reflectionSourceCheck(t.role,t.automation.reflection,t.projectId)?{ok:false,reason:"反思原经验或授权已变更"}:autonomyTaskGate(t,team,{roles:availableRoles(),now:now()});
 		if(!permit.ok){
 			const blocked=markAutomationBlocked(t,permit.reason,now());
 			snapshot(pending,tasks.map(x=>x.id===t.id?blocked:x));
@@ -368,7 +394,13 @@ function tickSchedules() {
 	}
 	for (const s of team.schedules) {
 		const live=findRole(s.role);
-		const runtimeReady=!!(live && now()-live.lastSeen<30000 && live.state==="idle" && live.ackV1 && live.autonomyV1===1 && live.runtimeModel && !pending.some(e=>e.role===s.role));
+		if(s.reflection){
+			if(!reflectionSourceCheck(s.role,s.reflection,s.projectId))continue;
+			// Fixed explicit evidence set. Don't spend a second model turn on an already
+			// accepted unchanged run; newly granted Dream evidence needs a new owner selection.
+			if(tasks.some(t=>t.scheduleId===s.id&&t.status==="done"&&!t.cancelledAt))continue;
+		}
+		const runtimeReady=!!(live && now()-live.lastSeen<30000 && live.state==="idle" && live.ackV1 && live.autonomyV1===1 && live.runtimeModel && (!s.reflection||reflectionRuntime(live)) && !pending.some(e=>e.role===s.role));
 		const permit=admitSchedule({team,schedule:s,tasks,roles:availableRoles(),now:now(),runtimeReady});
 		if(!permit.ok){
 			// Wake only an already owner-authorized due schedule. The schedule is not
@@ -617,6 +649,40 @@ const server = http.createServer(async (req, res) => {
 			if (!def) return json(res, 200, { ok: false, error: "Bot 定义不存在" });
 			return json(res, 200, { ok: true, ...botState(bot, def, members[bot.role], teamView(), tasks, pending, todos) });
 		}
+		if(u.pathname==="/api/growth/reflect"&&req.method==="POST"){
+			res.setHeader("cache-control","no-store");
+			if(!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"仅 Owner 可授权反思"});
+			if(!growth)return json(res,503,{ok:false,error:growthError});
+			const input=await body(req);
+			try{
+				if(input.action==="eligible"){
+					const role=input.role;
+					if(!availableRoles().includes(role))throw Error("无效 Bot");
+					const r=growth.owner({action:"list",role});
+					const grants=(r.grants||[]).slice(-100).filter(g=>growth.reflectionSources(role,[g.id],g.projectId).ok).map(g=>({id:g.id,experienceId:g.experienceId,projectId:g.projectId,taskId:g.taskId,scope:g.scope}));
+					return json(res,200,{ok:true,grants,...reflectionInfo(role)});
+				}
+				if(input.action==="pause"){
+					const old=team.schedules.find(s=>s.id===input.id&&s.reflection&&s.role===input.role);
+					if(!old||input.confirm!==true)throw Error("请选择反思计划并确认");
+					const prior=team;team={...team,schedules:team.schedules.map(s=>s===old?{...s,paused:true}:s)};
+					try{snapshot(pending);}catch(e){team=prior;throw e;}push("team",team);return json(res,200,{ok:true});
+				}
+				if(!["run","schedule"].includes(input.action)||input.confirm!==true||!availableRoles().includes(input.role))throw Error("请选择 Bot 和明确授权的经验");
+				const role=input.role,projectId=input.projectId||null;
+				if(!Array.isArray(input.grantIds)||input.grantIds.length<1||input.grantIds.length>8)throw Error("请明确选择 1–8 条原经验");
+				const grantIds=[...input.grantIds].sort();
+				const evidence=growth.reflectionSources(role,grantIds,projectId);
+				if(!evidence.ok)throw Error(evidence.error);
+				const at=now(),minutes=input.action==="run"?0:Number(input.minutes),limit=input.action==="run"?1:Number(input.limit||1),nextAt=input.action==="run"?at:Number(input.nextAt);
+				const r={grantIds,sources:evidence.sources};
+				if(team.schedules.some(s=>s.reflection&&s.role===role&&!s.paused&&(s.runs<s.limit||tasks.some(t=>t.scheduleId===s.id&&t.status!=="done"))&&JSON.stringify(s.reflection)===JSON.stringify(r)&&!tasks.some(t=>t.scheduleId===s.id&&t.status==="done"&&!t.cancelledAt)))throw Error("相同反思已在队列或计划中");
+				const schedule=authorizeSchedule(team,{id:randomUUID(),role,projectId:projectId||undefined,goal:"整理已核证 Dream 经验中的可复用流程",criteria:"核对原经验、主题和既有 Skill；提交有来源的增量主题、最多一个候选或如实无变化",minutes,limit,nextAt,runs:0,paused:false,reflection:r},{autonomy:{level:3,impact:"reflection-proposal",maxToolCalls:Math.min(Number(input.maxToolCalls||20),32),maxMinutes:Math.min(Number(input.maxMinutes||5),15)}},null,at);
+				const old=team;team={...team,schedules:[schedule,...team.schedules]};try{snapshot(pending);}catch(e){team=old;throw e;}
+				push("team",team);tickSchedules();
+				return json(res,200,{ok:true,scheduleId:schedule.id,...reflectionInfo(role)});
+			}catch(e){return json(res,400,{ok:false,error:e.message||"反思配置失败"});}
+		}
 		if(u.pathname==="/api/growth/enroll"&&req.method==="POST"){
 			res.setHeader("cache-control","no-store");
 			if(!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"仅 Owner 可注册成长会话"});
@@ -632,19 +698,58 @@ const server = http.createServer(async (req, res) => {
 				const b=bots.get(input.sid);
 				if(!b||!sameSecret(input.sessionKey,b.growthSessionKey)||!sameSecret(b.growthEnrollment,growthEnrollments.get(b.role)))return json(res,403,{ok:false,error:"成长会话未授权"});
 			}
-			const result=u.pathname==="/api/growth"?growth.owner(input):growth.session(input.sid,input.request);
+			let result;
+			if(u.pathname==="/api/growth"){
+				result=growth.owner(input);
+				const changedRole=result.candidate?.role||result.skill?.role||result.grant?.role;
+				if(result.ok&&changedRole)push("growth",{role:changedRole});
+			}
+			else{
+				const bot=bots.get(input.sid),task=findAutomationTask(tasks,bot.role);
+				if(task||input.automationTaskId||input.permit){
+					const auth=reflectionAccess(task,bot,{reserved:true});
+					const permit=growthPermits.get(input.permit);growthPermits.delete(input.permit);
+					const digest=createHash("sha256").update(JSON.stringify(input.request||{})).digest("hex");
+					if(!auth.ok||input.automationTaskId!==task?.id||!permit||permit.taskId!==task.id||permit.sid!==bot.sid||permit.digest!==digest||permit.expiresAt<now())return json(res,403,{ok:false,error:auth.reason||"反思调用未授权或已使用"});
+					const a=task.automation,run={taskId:task.id,projectId:task.projectId||null,grantIds:a.reflection.grantIds,reads:a.reflectionReads||[],artifacts:a.reflectionArtifacts||[]};
+					result=growth.session(input.sid,input.request,run);
+					if(result.ok&&input.request.action==="readExperience"){
+						const updated={...task,automation:{...a,reflectionReads:[...new Set([...run.reads,input.request.grantId])]}};
+						snapshot(pending,tasks.map(t=>t.id===task.id?updated:t));
+					}else if(result.ok&&input.request.action==="artifact"){
+						const read={skill:input.request.skill,version:result.artifact.version,hash:result.artifact.hash};
+						const updated={...task,automation:{...a,reflectionArtifacts:[...run.artifacts.filter(x=>x.skill!==read.skill),read]}};
+						snapshot(pending,tasks.map(t=>t.id===task.id?updated:t));
+					}
+					if(result.ok&&["upsertTheme","propose"].includes(input.request.action))push("growth",{role:bot.role});
+				}else result=growth.session(input.sid,input.request);
+			}
 			return json(res,result.ok?200:400,result);
 		}
 		if (u.pathname === "/api/autonomy/guard" && req.method === "POST") {
 			const input=await body(req),bot=bots.get(input.sid);
 			if(!bot||now()-bot.lastSeen>=30000||!readDef(DEFS,bot.role)||members[bot.role]?.removed)return json(res,403,{ok:false,error:"会话不可用"});
 			const task=findAutomationTask(tasks,bot.role);
-			if(input.action==="status")return json(res,200,{ok:true,automation:publicAutomation(task,team,now())});
+			if(input.action==="status"){
+				const a=publicAutomation(task,team,now());
+				if(a?.impact==="reflection-proposal"&&(!reflectionRuntime(bot)||!reflectionSourceCheck(task.role,task.automation.reflection,task.projectId)))a.reason="反思原经验、授权或运行时不可用";
+				return json(res,200,{ok:true,automation:a});
+			}
 			if(input.action!=="tool")return json(res,400,{ok:false,error:"无效操作"});
 			if(input.automationTaskId&&task?.id!==input.automationTaskId)return json(res,403,{ok:false,reason:"原自动任务已结束"});
+			if(task?.automation?.reflection&&input.tool==="super_growth"){
+				const auth=reflectionAccess(task,bot);
+				if(!auth.ok||input.automationTaskId!==task.id||!sameSecret(input.sessionKey,bot.growthSessionKey))return json(res,403,{ok:false,reason:auth.reason||"反思会话绑定无效"});
+			}
 			const guard=reserveTool(task,team,{role:bot.role,tool:input.tool,input:input.input,roles:availableRoles(),now:now()});
 			if(guard.task)snapshot(pending,tasks.map(t=>t.id===guard.task.id?guard.task:t));
-			return json(res,200,{ok:guard.ok,reason:guard.reason});
+			let permit;
+			if(guard.ok&&task?.automation?.reflection&&input.tool==="super_growth"){
+				permit=randomUUID()+randomUUID();const at=now();
+				for(const [k,v] of growthPermits)if(v.expiresAt<at)growthPermits.delete(k);
+				growthPermits.set(permit,{taskId:task.id,sid:bot.sid,digest:createHash("sha256").update(JSON.stringify(input.input?.request||{})).digest("hex"),expiresAt:at+10000});
+			}
+			return json(res,200,{ok:guard.ok,reason:guard.reason,permit});
 		}
 		if (u.pathname === "/api/interrupt" && req.method === "POST") {
 			const { sid } = await body(req);
@@ -657,6 +762,7 @@ const server = http.createServer(async (req, res) => {
 		}
 		if (u.pathname === "/api/team" && req.method === "POST") {
 			const input = await body(req);
+			if(team.schedules.some(s=>s.id===input.id&&s.reflection)&&!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"反思计划需要 Owner 成长授权"});
 			const bot = bots.get(input.sid);
 			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30000)) return json(res, 400, { error: "请重连 Bot" });
 			let result;
@@ -710,8 +816,13 @@ const server = http.createServer(async (req, res) => {
 				if (dispatch) {
 					scope(team,task.projectId,task.role);
 					if(task.automation) {
+						if(task.automation.reflection&&!reflectionSourceCheck(task.role,task.automation.reflection,task.projectId))throw Error("反思授权已变更");
 						const permit=autonomyTaskGate(task,team,{roles,resume:true});if(!permit.ok)throw Error(permit.reason);
 					} else {if(findAutomationTask(tasks,task.role))throw Error("此 Bot 有未结束的自动任务，请先验收或取消");checkManualTask(team,task);}
+				}
+				if(bot&&task.automation?.reflection&&input.action==="review"){
+					const actual=growth?.runResult(task.id)||{themes:[],candidates:[]};
+					task.reflectionResult=actual;
 				}
 				if(bot&&task.automation&&["running","review"].includes(input.action)){
 					const permit=autonomyTaskGate({...task,status:"running",automation:{...task.automation,usedToolCalls:Math.max(0,task.automation.usedToolCalls-1)}},team,{roles:availableRoles()});if(!permit.ok)throw Error(permit.reason);
@@ -830,7 +941,7 @@ const server = http.createServer(async (req, res) => {
 				fresh.sessionFile = b.sessionFile;
 				fresh.cwd = b.cwd;
 			}
-			fresh.ackV1 = b.ackV1 === true; fresh.autonomyV1=b.autonomyV1===1?1:0;
+			fresh.ackV1 = b.ackV1 === true; fresh.autonomyV1=b.autonomyV1===1?1:0;fresh.reflectionV1=b.reflectionV1===1?1:0;
 			fresh.growthEnrollment=sameSecret(b.growthEnrollment,growthEnrollments.get(fresh.role))?b.growthEnrollment:null;
 			// Exposed SID is not a growth credential. Preserve the key on reconnect;
 			// a session with only the SID cannot replace it.

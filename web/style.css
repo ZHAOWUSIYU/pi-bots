@@ -491,3 +491,7 @@ main .msg.bot[data-stream-preview]{background:var(--bot-pale)}
 #config.management .seg button.on{color:var(--bot-accent);background:var(--bot-pale)}
 #config.management .swatchRow button.chosen{border-color:var(--bot-accent)}
 #app button:focus-visible,#config.management button:focus-visible{outline-color:var(--bot-accent)}
+
+#config.management .reflectPrimary{background:var(--bot-accent);color:white}
+#config.management #reflect-grants{max-height:230px;overflow:auto;scrollbar-width:thin}
+#config.management #reflect-message:empty{display:none}

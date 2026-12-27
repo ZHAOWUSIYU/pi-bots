@@ -394,10 +394,10 @@ function renderSide(){
       section('全体 Bot 共享',status('已支持','称呼、时区')+'<p class="readText">仅限明确确认的共享资料，不含私人'+title+'。</p>');
   }else if(inspectorTab==='reflection'){
     const g=d?.growth;
-    content=section('反思状态',status('自动复盘','尚未接入')+status('最近更新',g?.updatedAt?new Date(g.updatedAt).toLocaleDateString('zh-CN'):'无记录')+status('复盘范围','当前 Bot')+status('原 Memory RAG',g?.enabled?'已接入':g?.reason||'尚未配置'))+
-      section('证据与主题',status('私人记忆',counts?.memory)+status('私人经验',counts?.lesson)+status('授权证据',g?.enabled?g.grants+' 条':'尚未启用')+status('主题归类','未接入'))+
+    content=section('反思状态',status('自动复盘',reflectionState(g))+status('最近运行',reflectionRecent(g))+status('复盘范围','本 Bot · Owner 授权经验')+status('原 Memory RAG',g?.enabled?'已接入':g?.reason||'尚未配置'))+
+      section('证据与主题',status('私人记忆',counts?.memory)+status('私人经验',counts?.lesson)+status('授权证据',g?.enabled?g.grants+' 条':'尚未启用')+status('流程主题',g?.enabled?g.themes+' 条':'未启用'))+
       section('成长进度','<ol class="reflectionSteps">'+[['经验→候选 Skill',g?.enabled?g.candidates+' 条候选':'尚无候选记录'],['验证与审核',g?.enabled?g.validated+' 条验证':'尚无验证记录'],['激活与版本',g?.enabled?g.published+' 个发布版本':'尚无发布记录']].map(([k,v])=>'<li>'+esc(k)+'<small>'+esc(v)+'</small></li>').join('')+'</ol>')+
-      '<p class="readHint">真实记录尚未接入的阶段不会显示虚构进度。</p>';
+      '<p class="readHint">Dream 整理原经验；本 Bot 自己判断流程主题及候选，独立验证后由 Owner 批准。</p>';
   }else if(inspectorTab==='skills'){
     content='<div class="readHero"><small>当前 Bot · '+esc(name(role))+'</small><strong>'+esc(Array.isArray(b.skills)?b.skills.length:'—')+'</strong><span>个已配置 Skill</span><p>'+esc(b.skills===null?'跟随 Pi':b.skills?.length?'独立配置':'未配置')+'</p></div>'+
       section('配置与运行',status('配置方式',b.skills===null?'跟随 Pi':'独立配置')+status('配置技能',Array.isArray(b.skills)?b.skills.length+' 个':'Pi 默认')+status('实际加载',b.runtimeSkills?b.runtimeSkills.length+' 个':'尚未上报'))+
@@ -431,6 +431,7 @@ async function loadMemoryCount(role){
     inspectors.set(key,r);memoryCounts[role]=r.counts.memory+r.counts.lesson;
   }catch(e){if(inspectorEpoch.get(key)!==epoch)return;inspectors.set(key,{error:e.message||'读取失败'});}
   if(role===currentRole)renderSide();
+  if(ED?.role===role&&ED.tab==='reflection'&&$('reflection-live'))$('reflection-live').innerHTML=reflectionStatusHTML(inspectorSection(role,'overview')?.growth);
 }
 
 /* ---------- create ---------- */
@@ -479,12 +480,63 @@ async function openConfig(start='overview',nameOverride=''){
   paintConfig();$('config').showModal();
 }
 $('config').addEventListener('close',()=>{window.unmountBotMemory?.();ED=null;configGeneration++;});
+function reflectionState(g){
+  if(!g?.enabled)return '未接入';
+  if(!g.ownerMutation)return '待配置 Owner 授权';
+  return g.reflection?.schedules?.find(s=>!s.paused&&s.runs<s.limit)?.state||'已支持 · 尚未安排';
+}
+function reflectionRecent(g){
+  const r=g?.reflection?.recent;
+  const states={queued:'排队',received:'已接收',running:'反思中',review:'待验收',done:'已验收',blocked:'阻塞',cancelled:'已取消'};
+  return r?((states[r.status]||r.status)+' · '+new Date(r.updatedAt).toLocaleString('zh-CN')):'暂无记录';
+}
 function reflectionSettings(role){
   const d=inspectorSection(role,'overview'),g=d?.growth;
-  return '<h2>反思与成长</h2><p class="desc">查看当前可验证的状态与未来成长流程。未接入的功能不生成记录。</p>'+
-    inspectorSectionCard('复盘设置',inspectorStatus('自动复盘','尚未接入')+inspectorStatus('最近运行',g?.updatedAt?new Date(g.updatedAt).toLocaleString('zh-CN'):'暂无记录')+'<label class="field">反思周期<input disabled value="待接入反思调度器"></label><small>当前例行任务不是独立反思调度。</small>')+
-    inspectorSectionCard('证据与主题',inspectorStatus('私人记忆',d?.counts?.memory??'未知')+inspectorStatus('私人经验',d?.counts?.lesson??'未知')+inspectorStatus('原 Memory RAG',g?.enabled?'已接入 · '+g.grants+' 条授权':g?.reason||'尚未配置')+inspectorStatus('自动主题归类','未启用'))+
-    inspectorSectionCard('候选、验证与发布','<ol class="reflectionSteps">'+[['提取有来源的反思','Owner 明确授权原经验'],['经验主题归类','自动整理待接入'],['生成候选 Skill',g?.enabled?g.candidates+' 条':'尚未接入'],['独立验证与审核',g?.enabled?g.validated+' 条':'尚未接入'],['激活、版本和回滚',g?.enabled?g.published+' 个已发布，技能页明确勾选':'尚未接入']].map(([x,y])=>'<li>'+esc(x)+'<small>'+esc(y)+'</small></li>').join('')+'</ol>'+ (g?.enabled?'<small>候选及审核暂用本机 /api/growth；未启用自动归类和周期反思。</small>':''));
+  const control=g?.enabled&&g.ownerMutation?inspectorSectionCard('配置本 Bot 的反思',
+    '<p class="readText">从已授权的 Dream 经验中选择 1–8 条同项目记录。新证据须重新授权；固定来源未变化时不重复模型反思。</p>'+
+    '<label class="field">Owner 授权令牌<input id="reflect-token" type="password" autocomplete="off" placeholder="本机成长授权令牌"></label>'+
+    '<div class="line"><button type="button" class="light" data-reflection-action="eligible">读取可用经验</button></div>'+
+    '<div id="reflect-grants" class="fieldgrid"></div><label class="field">预约时间（可选）<input id="reflect-next" type="datetime-local"></label>'+
+    '<div class="line"><button type="button" class="black reflectPrimary" data-reflection-action="run">立即反思</button><button type="button" class="light" data-reflection-action="schedule">预约一次</button></div><p id="reflect-message" role="status" class="readText"></p>'):
+    '<p class="readHint">'+esc(g?.enabled?'需配置独立 Owner 令牌后启用。':g?.reason||'未配置原 Memory RAG')+'</p>';
+  const plans=g?.reflection?.schedules||[];
+  return '<h2>反思与成长</h2><p class="desc">本 Bot 使用内置 self-reflection Skill 自己判断流程主题与候选，Hub 只触发、记录和验证权限。Dream 继续负责原记忆整理。</p>'+
+    '<div id="reflection-live">'+reflectionStatusHTML(g)+'</div>'+
+    inspectorSectionCard('证据与主题',inspectorStatus('原 Memory RAG',g?.enabled?'已接入 · '+g.grants+' 条授权':g?.reason||'尚未配置')+inspectorStatus('流程主题',g?.enabled?g.themes+' 条':'尚未接入')+inspectorStatus('主题来源','原 Dream 核证经验 · 增量引用'))+
+    inspectorSectionCard('候选、验证与发布','<ol class="reflectionSteps">'+[['语义反思','由本 Bot 的 Pi 模型判断'],['流程主题','保留来源、冲突与版本'],['生成候选 Skill',g?.enabled?g.candidates+' 条':'尚未接入'],['独立验证与审核',g?.enabled?g.validated+' 条':'尚未接入'],['激活、版本和回滚',g?.enabled?g.published+' 个已发布，技能页明确勾选':'尚未接入']].map(([x,y])=>'<li>'+esc(x)+'<small>'+esc(y)+'</small></li>').join('')+'</ol>')+control;
+}
+function reflectionStatusHTML(g){
+  const plans=g?.reflection?.schedules||[];
+  return inspectorSectionCard('复盘设置',inspectorStatus('自动复盘',reflectionState(g))+inspectorStatus('最近运行',reflectionRecent(g))+
+    (plans.length?plans.slice(0,3).map(s=>inspectorStatus('计划 · '+new Date(s.nextAt).toLocaleString('zh-CN'),s.state)).join(''):'<p class="readText">尚未安排反思计划。</p>'));
+}
+async function reflectionAction(action){
+  const role=ED?.role,epoch=configGeneration,field=$('reflect-token'),message=$('reflect-message');
+  if(!role||!field||!message)return;
+  const token=field.value; if(token.length<32){message.textContent='请输入本机 Owner 成长授权令牌。';return;}
+  let request={action,role};
+  if(action!=='eligible'){
+    const selected=[...$('reflect-grants').querySelectorAll('input:checked')];
+    if(!selected.length||selected.length>8||new Set(selected.map(x=>x.dataset.project)).size!==1){message.textContent='请选择 1–8 条同项目授权经验。';return;}
+    request={...request,confirm:true,grantIds:selected.map(x=>x.value),projectId:selected[0].dataset.project||null};
+    if(action==='schedule'){
+      request.nextAt=Date.parse($('reflect-next').value);request.minutes=0;request.limit=1;
+      if(!Number.isFinite(request.nextAt)||request.nextAt<=Date.now()){message.textContent='请选择未来预约时间。';return;}
+    }
+  }
+  message.textContent='处理中…';
+  try{
+    const r=await fetch('/api/growth/reflect',{method:'POST',headers:{'content-type':'application/json','x-pi-bots-owner-token':token},body:JSON.stringify(request)}).then(x=>x.json());
+    if(ED?.role!==role||configGeneration!==epoch||ED.tab!=='reflection')return;
+    if(!r.ok)throw Error(r.error||'反思操作未获确认');
+    if(action==='eligible'){
+      $('reflect-grants').innerHTML=(r.grants||[]).map(g=>'<label class="catalogItem"><input type="checkbox" value="'+esc(g.id)+'" data-project="'+esc(g.projectId||'')+'"><span><b>'+esc(g.experienceId)+'</b><small>'+esc(g.scope)+' · 验收 '+esc(g.taskId.slice(0,8))+'</small></span></label>').join('')||'<p class="readText">暂无已核证且 Owner 授权的原 Dream 经验。</p>';
+      message.textContent='请选择同项目记录；令牌不会保存。';
+    } else {
+      field.value='';message.textContent=action==='run'?'已安排反思；Pi 在线且具备运行授权后执行。':'已预约；到期且 Bot 可用时执行。';
+      await loadMemoryCount(role);
+    }
+  }catch(e){if(ED?.role===role&&configGeneration===epoch&&ED.tab==='reflection')message.textContent=e.message||'无法连接 Hub';}
 }
 function paintConfig() {
   const e=ED;if(!e)return;applyBotTheme($('config'),e.color);window.unmountBotMemory?.();
@@ -675,15 +727,16 @@ function listenToHub(es) {
     if(p.role===currentRole)renderPreview();
   });
   es.addEventListener('feedUpdate', e => { const it=JSON.parse(e.data); keepEvent(it); if(roleEvent(it,currentRole))renderWorkline(); });
+  es.addEventListener('growth', e => { const {role}=JSON.parse(e.data);if(role===currentRole)loadMemoryCount(role); });
   es.addEventListener('memoryChanged', e => { const {role}=JSON.parse(e.data); if(role===currentRole)loadMemoryCount(role); });
   es.addEventListener('bots', e => {
     const previous=currentRole; S.bots = JSON.parse(e.data); ensureCurrent(); renderContacts(); renderHeader(); renderSide(); renderWorkline(); if(currentRole!==previous){renderStream(true);loadTimeline(currentRole);}
     if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('host', e => { S.host = !!JSON.parse(e.data).alive; renderContacts(); renderSide(); });
-  es.addEventListener('team', e => { S.team = JSON.parse(e.data); renderSide(); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam(); });
+  es.addEventListener('team', e => { S.team = JSON.parse(e.data); renderSide();if(currentRole&&inspectorTab==='reflection')loadMemoryCount(currentRole); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam(); });
   es.addEventListener('task', e => {
-    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)]; renderSide();
+    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)]; renderSide();if(t.role===currentRole&&t.automation?.impact==='reflection-proposal')loadMemoryCount(currentRole);
     if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('todo', e => {
@@ -728,6 +781,7 @@ window.addEventListener('pageshow', e => { if (e.persisted) connect(); });
 
 /* ---------- clicks ---------- */
 document.addEventListener('click', e => {
+  const reflection=e.target.closest('[data-reflection-action]');if(reflection){reflectionAction(reflection.dataset.reflectionAction);return;}
   const target = e.target.closest('[data-act]');
   if (target) {
     const a = target.dataset.act, arg = target.dataset.arg || '';
