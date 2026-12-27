@@ -458,3 +458,36 @@ aside{width:clamp(220px,19vw,285px)}
 #memory.embeddedMemory .memTools{min-height:43px}
 #memory.embeddedMemory #memoryRows{padding-top:3px}
 #memory.embeddedMemory .memFoot{min-height:45px}
+
+
+/* Role color is local to the active Bot and its management window. Keep status
+   colors green/amber/red for actual runtime semantics, not decorative identity. */
+#app,#config.management{--bot-accent:#536176;--bot-avatar:#64748b;--bot-tint:#e9edf2;--bot-pale:#f6f7f9;--bot-line:#aeb9c8}
+#contacts .who.sel{background:var(--bot-tint);box-shadow:inset 3px 0 var(--bot-accent)}
+#contacts .who.sel b{color:var(--bot-accent)}
+#contacts .who.sel:hover{background:var(--bot-tint)}
+main header,#work header{border-bottom:1px solid var(--bot-line)}
+#name,#work header b{color:var(--bot-accent)}
+#name:hover,#work .inspectorEdit:hover{background:var(--bot-pale)}
+#bar{border-color:var(--bot-line)}
+#bar:focus-within{border-color:var(--bot-accent);box-shadow:0 0 0 2px var(--bot-tint),0 2px 8px #00000009}
+#bar .send{background:var(--bot-accent);color:white}
+#bar .send:hover{background:var(--bot-accent);filter:brightness(.94)}
+#bar .send:disabled{opacity:.38}
+main .msg.user{background:var(--bot-accent);color:white}
+main .msg.bot{background:var(--bot-pale)}
+main .msg.bot[data-stream-preview]{background:var(--bot-pale)}
+#work .inspectorEdit{color:var(--bot-accent);border-color:var(--bot-line)}
+#work .inspectorTabs button[aria-pressed=true]{background:var(--bot-tint);color:var(--bot-accent)}
+#work .readInspector .identity h2,#work .readStat strong,#work .readHero strong{color:var(--bot-accent)}
+#work .readStat{background:var(--bot-pale);border-color:var(--bot-tint)}
+#work .identity .statePill{border:1px solid var(--bot-line);background:var(--bot-pale)}
+#config.management #botform header{border-color:var(--bot-line);color:var(--bot-accent)}
+#config.management #sections .nav.active{background:var(--bot-tint);color:var(--bot-accent)}
+#config.management #sections .nav.active svg,#config.management #mini b{color:var(--bot-accent)}
+#config.management #configSave{background:var(--bot-accent);color:white}
+#config.management .field :is(input,textarea,select):focus{border-color:var(--bot-accent);box-shadow:0 0 0 2px var(--bot-tint)}
+#config.management :is(.catalogItem,.choice) input{accent-color:var(--bot-accent)}
+#config.management .seg button.on{color:var(--bot-accent);background:var(--bot-pale)}
+#config.management .swatchRow button.chosen{border-color:var(--bot-accent)}
+#app button:focus-visible,#config.management button:focus-visible{outline-color:var(--bot-accent)}

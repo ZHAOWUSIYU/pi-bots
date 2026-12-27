@@ -157,9 +157,36 @@ function ensureCurrent() {
 }
 function hashShape(role) { let n = 0; for (const ch of String(role || '')) n = (n * 31 + ch.codePointAt(0)) >>> 0; return n % 5; }
 function shapeOf(b) { return b && Number.isInteger(b.shape) && b.shape >= 0 && b.shape < 5 ? b.shape : hashShape(b?.role || ''); }
+// Accept only literal hex colors from definitions; never interpolate arbitrary CSS.
+const FALLBACK_COLOR='#64748b';
+function safeBotColor(value) {
+  const v=typeof value==='string'?value.trim().toLowerCase():'';
+  if(/^#[0-9a-f]{6}$/.test(v))return v;
+  if(/^#[0-9a-f]{3}$/.test(v))return '#'+[...v.slice(1)].map(x=>x+x).join('');
+  return FALLBACK_COLOR;
+}
+const rgbOf = hex => [1,3,5].map(i=>parseInt(hex.slice(i,i+2),16));
+const hexOf = rgb => '#'+rgb.map(x=>Math.round(x).toString(16).padStart(2,'0')).join('');
+const mixColor = (a,b,p) => a.map((x,i)=>x+(b[i]-x)*p);
+function luminance(rgb) {
+  const linear=rgb.map(c=>{const x=c/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4;});
+  return linear[0]*.2126+linear[1]*.7152+linear[2]*.0722;
+}
+function botTheme(value) {
+  const rgb=rgbOf(safeBotColor(value)),white=[255,255,255],black=[0,0,0];
+  let strong=rgb,icon=rgb;
+  // Derive a related shade for readable white button text and white avatar marks.
+  while((1.05/(luminance(strong)+.05))<4.6)strong=mixColor(strong,black,.05);
+  while((1.05/(luminance(icon)+.05))<3.1)icon=mixColor(icon,black,.05);
+  return {accent:hexOf(strong),avatar:hexOf(icon),tint:hexOf(mixColor(rgb,white,.87)),pale:hexOf(mixColor(rgb,white,.95)),line:hexOf(mixColor(strong,white,.63))};
+}
+function applyBotTheme(el,color) {
+  const t=botTheme(color);
+  for(const [key,v] of Object.entries(t))el.style.setProperty('--bot-'+key,v);
+}
 function face(b, w = 40) {
   if (typeof b === 'string') b = getBot(b) || { role: b, color: '#8a8f99' };
-  const color = b?.color || '#8a8f99';
+  const color = botTheme(b?.color).avatar;
   const forms = ['<circle cx="24" cy="24" r="21"/>', '<path d="M21 3q3-2 6 0l15 9q3 2 3 5v15q0 3-3 5l-15 8q-3 2-6 0L6 37q-3-2-3-5V17q0-3 3-5z"/>', '<rect x="3" y="5" width="42" height="39" rx="12"/>', '<rect x="1" y="9" width="46" height="31" rx="16"/>', '<path d="M18 8Q24-2 30 8L46 35Q49 44 39 44H9Q-1 44 2 35Z"/>'];
   return `<svg width="${w}" height="${w}" viewBox="0 0 48 48" aria-hidden="true" fill="${esc(color)}">${forms[shapeOf(b)]}<path d="M23 21v6m9-6v6" transform="rotate(-13 27 24)" fill="none" stroke="white" stroke-width="4.6" stroke-linecap="round"/></svg>`;
 }
@@ -254,6 +281,7 @@ function showNotice(html, isError = false) {
 }
 function renderHeader() {
   const b = getBot(currentRole);
+  applyBotTheme($('app'),b?.color);
   if (!b) {
     $('name').innerHTML = '<b class="cut">Pi Bots</b>'; $('name').disabled = true; $('openPanel').hidden = true;
     $('text').placeholder = '先新建一个 Bot'; $('text').disabled = true; $('sendBtn').disabled = true;
@@ -443,7 +471,7 @@ async function openConfig(start='overview',nameOverride=''){
   window.unmountBotMemory?.();if($('config').open)$('config').close();
   const def=defRes.def,b=getBot(role)||{};
   CAT=cat||{tools:[],skills:[],models:[]};
-  ED={role,label:def.label||name(role),note:def.note||'',goal:def.goal||'',model:def.model||'',prompt:def.prompt||'',color:def.color||b.color||COLORS[0],shape:/^[0-4]$/.test(String(def.shape??''))?Number(def.shape):shapeOf(b),tools:Array.isArray(def.tools)?[...def.tools]:null,skills:Array.isArray(def.skills)?[...def.skills]:null,tab,saving:false};
+  ED={role,label:def.label||name(role),note:def.note||'',goal:def.goal||'',model:def.model||'',prompt:def.prompt||'',color:safeBotColor(def.color||b.color||COLORS[0]),shape:/^[0-4]$/.test(String(def.shape??''))?Number(def.shape):shapeOf(b),tools:Array.isArray(def.tools)?[...def.tools]:null,skills:Array.isArray(def.skills)?[...def.skills]:null,tab,saving:false};
   $('config').classList.remove('contextEdit');$('config').classList.add('management');
   $('config').innerHTML='<div id="botform"><header><b>'+esc(name(role))+' · 管理 Bot</b><button type="button" class="push iconBtn" data-config="close" aria-label="关闭">'+ic('close',18)+'</button></header>'+
     '<div id="columns"><nav id="sections" aria-label="管理分类"></nav><section id="configarea"></section></div><footer><small id="configStatus">保存后从下一轮开始生效</small><span class="push"></span><button type="button" id="configRemove" class="removeBtn" data-config="remove">删除</button><button type="button" data-config="close">关闭</button><button type="button" id="configSave" data-config="save" class="black">保存修改</button></footer></div>';
@@ -459,7 +487,7 @@ function reflectionSettings(role){
     inspectorSectionCard('候选、验证与发布','<ol class="reflectionSteps">'+[['提取有来源的反思','Owner 明确授权原经验'],['经验主题归类','自动整理待接入'],['生成候选 Skill',g?.enabled?g.candidates+' 条':'尚未接入'],['独立验证与审核',g?.enabled?g.validated+' 条':'尚未接入'],['激活、版本和回滚',g?.enabled?g.published+' 个已发布，技能页明确勾选':'尚未接入']].map(([x,y])=>'<li>'+esc(x)+'<small>'+esc(y)+'</small></li>').join('')+'</ol>'+ (g?.enabled?'<small>候选及审核暂用本机 /api/growth；未启用自动归类和周期反思。</small>':''));
 }
 function paintConfig() {
-  const e=ED;if(!e)return;window.unmountBotMemory?.();
+  const e=ED;if(!e)return;applyBotTheme($('config'),e.color);window.unmountBotMemory?.();
   $('configarea').classList.remove('memoryEmbedded');
   const configTab=['overview','skills','tools','mcp'].includes(e.tab);
   $('configSave').hidden=!configTab;$('configRemove').hidden=e.tab!=='overview';
