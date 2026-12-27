@@ -27,7 +27,7 @@ const TEAM = ["create_bot", "update_bot", "remove_bot", "list_bots"];
 const OWN = [...COMM, ...TEAM, "run_gate"];
 
 type Img = { file: string; mime: string; name?: string };
-type Msg = { id?: string; taskId?:string; automationTaskId?:string; seq: number; from: string; fromLabel: string; text: string; images?: Img[]; ctl?: { op: string } };
+type Msg = { id?: string; taskId?:string; automationTaskId?:string; goalTaskId?:string; goalRunEpoch?:number; seq: number; from: string; fromLabel: string; text: string; images?: Img[]; ctl?: { op: string } };
 type SkillFile = { name: string; description: string; location: string; version?:number };
 type Def = { name: string; goal?: string; label?: string; model?: string; tools?: string[]; skills?: string[]; prompt: string; note?: string; skillFiles?: SkillFile[] };
 
@@ -133,6 +133,7 @@ export default function (pi: ExtensionAPI) {
 	let busy = false;
 	let automatic: any = null;
 	let expectedAutoTaskId:string|undefined;
+	let expectedGoalTaskId:string|undefined,expectedGoalEpoch:number|undefined;
 	const growthPermits=new Map<string,string>();
 	let streamId="",streamSeq=0,lastDeltaAt=0;
 	let deadline: ReturnType<typeof setTimeout>|undefined;
@@ -158,7 +159,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function hello(ctx: ExtensionContext) {
-		const r = await call("POST", "/api/hello", { sid, role, ackV1: true, autonomyV1:1, reflectionV1:1, growthSessionKey,growthEnrollment:process.env.PI_BOTS_GROWTH_ENROLLMENT, name: ctx.sessionManager.getSessionName?.() || "", pid: process.pid,
+		const r = await call("POST", "/api/hello", { sid, role, ackV1: true, autonomyV1:1, reflectionV1:1, goalV1:1, growthSessionKey,growthEnrollment:process.env.PI_BOTS_GROWTH_ENROLLMENT, name: ctx.sessionManager.getSessionName?.() || "", pid: process.pid,
 			sessionFile: ctx.sessionManager.getSessionFile(), cwd: ctx.cwd });
 		if (r?.ok) { recovery = r.recovery || []; lastTools = ""; reportTools(); }
 		if (r?.def) { def = r.def; defDirty = true; }
@@ -170,6 +171,14 @@ export default function (pi: ExtensionAPI) {
 		msgs = msgs.filter(m => !consumed(m));
 		const ctx = ctxRef; if (!ctx || !msgs.length) return;
 		const epoch=generation;
+		const goalMsg=msgs.find(m=>m.goalTaskId);
+		if(goalMsg){
+			const policy=await call("POST","/api/autonomy/guard",{sid,action:"status"},1500);
+			if(epoch!==generation||!on()||!policy?.ok||policy.goal?.taskId!==goalMsg.goalTaskId||policy.goal?.epoch!==goalMsg.goalRunEpoch||
+				!["queued","received","running"].includes(policy.goal.status))return;
+			expectedGoalTaskId=goalMsg.goalTaskId;expectedGoalEpoch=goalMsg.goalRunEpoch;
+			pending.push(...msgs.filter(m=>m!==goalMsg));msgs=[goalMsg];
+		}
 		const auto=msgs.find(m=>m.automationTaskId);
 		if(auto){
 			const policy=await call("POST","/api/autonomy/guard",{sid,action:"status"},1500);
@@ -210,7 +219,7 @@ export default function (pi: ExtensionAPI) {
 			const fromUser = fresh.filter((m) => m.from === "user");
 			if (busy) {
 				// the person may steer a running bot; messages from bots wait until this run is over (or for wait_reply)
-				if (automatic||expectedAutoTaskId){pending.push(...fresh);}
+				if (automatic||expectedAutoTaskId||expectedGoalTaskId){pending.push(...fresh);}
 				else {if (fromUser.length) await inject(fromUser,true);pending.push(...fresh.filter(m=>m.from!=="user"));}
 			} else await inject(fresh);
 		}
@@ -279,7 +288,7 @@ export default function (pi: ExtensionAPI) {
 		ctx.ui.setStatus?.("bot-bridge", `bot: ${label()} · http://127.0.0.1:${PORT}/`);
 	}
 	function stop(ctx?: ExtensionContext) {
-		clearTimeout(deadline);automatic=null;expectedAutoTaskId=undefined;
+		clearTimeout(deadline);automatic=null;expectedAutoTaskId=undefined;expectedGoalTaskId=undefined;expectedGoalEpoch=undefined;
 		if (role && sid) void call("POST", "/api/bye", { sid });
 		generation++; stopped = true; if (heartbeat) clearInterval(heartbeat); heartbeat = undefined;
 		pi.setActiveTools(pi.getActiveTools().filter((t) => !OWN.includes(t)));
@@ -428,7 +437,7 @@ export default function (pi: ExtensionAPI) {
 		if (!on() || generation !== epoch) return;
 		clearTimeout(deadline);
 		automatic=policy?.ok?policy.automation:automatic;
-		if(!policy?.ok||(expectedAutoTaskId&&policy.automation?.taskId!==expectedAutoTaskId)){ctx.abort?.();return;}
+		if(!policy?.ok||(expectedAutoTaskId&&policy.automation?.taskId!==expectedAutoTaskId)||(expectedGoalTaskId&&(policy.goal?.taskId!==expectedGoalTaskId||policy.goal?.epoch!==expectedGoalEpoch||!["queued","received","running"].includes(policy.goal?.status)))){ctx.abort?.();return;}
 		if(automatic){
 			if(automatic.reason || automatic.remainingMs<=0){ctx.abort();return;}
 			deadline=setTimeout(()=>ctx.abort(),Math.max(1,automatic.remainingMs));deadline.unref?.();
@@ -482,7 +491,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_execution_start", (e: any) => report({ type: "state", state: "tool", detail: e.toolName }));
 	pi.on("tool_call", async (e: any) => {
 		if(!on())return;
-		const allowed=await call("POST","/api/autonomy/guard",{sid,action:"tool",tool:e.toolName,input:e.input,automationTaskId:expectedAutoTaskId||automatic?.taskId,sessionKey:growthSessionKey},1500);
+		const allowed=await call("POST","/api/autonomy/guard",{sid,action:"tool",tool:e.toolName,input:e.input,automationTaskId:expectedAutoTaskId||automatic?.taskId,goalTaskId:expectedGoalTaskId,goalRunEpoch:expectedGoalEpoch,sessionKey:growthSessionKey},1500);
 		if(!allowed?.ok)return {block:true,reason:allowed?.reason||"Bot 执行授权状态不可用"};
 		if(e.toolName==="super_growth"&&allowed.permit)growthPermits.set(e.toolCallId,allowed.permit);
 		if(!["send_to_bot","progress"].includes(e.toolName))report({type:"tool",text:toolText(e.toolName,e.input)});
@@ -506,7 +515,7 @@ export default function (pi: ExtensionAPI) {
 		streamId="";streamSeq=0;
 	});
 	pi.on("agent_settled", () => {
-		clearTimeout(deadline); busy = false; growthPermits.clear(); expectedAutoTaskId=undefined;automatic=null;
+		clearTimeout(deadline); busy = false; growthPermits.clear(); expectedAutoTaskId=undefined;automatic=null;expectedGoalTaskId=undefined;expectedGoalEpoch=undefined;
 		report({ type: "state", state: "idle", detail: "" });
 		const left = pending.filter((m) => !consumed(m)); pending = [];
 		const epoch = generation;
@@ -542,7 +551,7 @@ export default function (pi: ExtensionAPI) {
 		parameters: Type.Object({}),
 		async execute(_id, _params, _signal, _update, ctx) {
 			if (!on()) return notBot;
-			const state = await call("POST", "/api/bot/state", { sid });
+			const state = await call("POST", "/api/bot/state", { sid,sessionKey:growthSessionKey });
 			if (!state?.ok) return { content: [{ type: "text" as const, text: state?.error || "Hub 暂未连接，请稍后重试" }], details: {} };
 			const model = ctx.model ? ctx.model.provider + "/" + ctx.model.id : null;
 			const activeTools = pi.getActiveTools();
@@ -562,13 +571,13 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.registerTool({
 		name: "task_progress", label: "任务进度", defaultActive: false,
-		description: "Boss: delegate a subtask with action=delegate, parent id in id, revision, role, goal, criteria. Use action=list to read assigned tasks (optionally by id). For long-term memory use memory_search when available. For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. On conflict stop and list again.",
+		description: "Boss: delegate a subtask with action=delegate, parent id in id, revision, role, goal, criteria. Use action=list to read assigned tasks (optionally by id). For long-term memory use memory_search when available. For updates supply id, latest revision, and checkpoint. Use running before work, blocked for uncertainty, review with artifact and evidence for human acceptance. For a structured execution goal, supply the current stepId and stepStatus=running/reported/reconciled; reported/reconciled need evidence, reconciliation outcome=existing/not-done/unknown. Only the Owner can verify the goal. On conflict stop and list again.",
 		parameters: Type.Object({ action: Type.String(), id: Type.Optional(Type.String()), revision: Type.Optional(Type.Number()),
 			role: Type.Optional(Type.String()), goal: Type.Optional(Type.String()), criteria: Type.Optional(Type.String()),
-			checkpoint: Type.Optional(Type.String()), artifact: Type.Optional(Type.String()), evidence: Type.Optional(Type.String()) }),
+			checkpoint: Type.Optional(Type.String()), artifact: Type.Optional(Type.String()), evidence: Type.Optional(Type.String()),stepId:Type.Optional(Type.String()),stepStatus:Type.Optional(Type.String()),outcome:Type.Optional(Type.String()) }),
 		async execute(_id, p: any) {
 			if (!on()) return notBot;
-			const result = await call("POST", "/api/tasks", { ...p, sid, action: p.action });
+			const result = await call("POST", "/api/tasks", { ...p, sid, action: p.action,sessionKey:growthSessionKey,goalRunEpoch:expectedGoalEpoch });
 			return { content: [{ type: "text" as const, text: JSON.stringify(result || { error: "Hub 无响应，先查询当前任务状态" }) }], details: {} };
 		},
 	});

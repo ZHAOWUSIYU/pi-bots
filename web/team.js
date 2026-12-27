@@ -74,10 +74,10 @@
       const btn = (action, label, primary = false) => `<button type="button" class="${primary ? 'primary' : ''}" data-task-action="${action}:${t.id}:${t.revision}">${label}</button>`;
       return `<article class="teamItem">${t.parentId?'<small>子任务 · '+esc(S.tasks.find(x=>x.id===t.parentId)?.goal||'')+'</small>':''}
         <small>${esc(name(t.role))} · ${esc(uncertain ? '需核对' : taskLabels[t.status] || t.status)} · ${new Date(t.updatedAt || t.createdAt || t.at || Date.now()).toLocaleString()}</small>
-        <strong>${esc(t.goal)}</strong><p>验收标准 · ${esc(t.criteria)}</p>${t.checkpoint ? `<p>检查点 · ${esc(t.checkpoint)}</p>` : ''}${last ? `<p>交付物 · ${esc(t.artifact || '—')}</p><p>验证记录 · ${esc(t.evidence || '—')}</p>` : ''}
+        <strong>${esc(t.goal)}</strong>${t.goalId?'<small>目标执行 · '+(t.plan?.steps?.filter(s=>s.status==='reported').length||0)+' / '+(t.plan?.steps?.length||0)+' 步已报告</small>':''}<p>验收标准 · ${esc(t.criteria)}</p>${t.checkpoint ? `<p>检查点 · ${esc(t.checkpoint)}</p>` : ''}${last ? `<p>交付物 · ${esc(t.artifact || '—')}</p><p>验证记录 · ${esc(t.evidence || '—')}</p>` : ''}
         ${uncertain ? `<p style="color:#a3562e">原执行会话未检测到。请先检查已有产物和外部操作结果，再决定是否继续。</p>` : ''}
         ${t.history?.length ? `<details><summary>进度记录 (${t.history.length})</summary>${t.history.map(h => `<p>${esc(hm(h.at))} · ${esc(taskLabels[h.status] || h.status)} · ${esc(h.checkpoint || '')}</p>`).join('')}</details>` : ''}
-        <div class="actions">${t.status === 'review' ? btn('accept', '确认验收', true) : ''}${t.status !== 'done' ? btn('resume', '从检查点继续') : ''}${t.automation&&t.status!=='done'?btn('cancel','取消自动任务'):''}${t.status === 'running' && owner?.sid ? `<button type="button" data-interrupt="${esc(owner.sid)}">中断当前执行</button>` : ''}</div></article>`;
+        <div class="actions">${t.goalId?btn('goal','目标管理 / 验收',true):(t.status === 'review' ? btn('accept', '确认验收', true) : '')+(t.status !== 'done' ? btn('resume', '从检查点继续') : '')}${t.automation&&t.status!=='done'?btn('cancel','取消自动任务'):''}${t.status === 'running' && owner?.sid ? `<button type="button" data-interrupt="${esc(owner.sid)}">中断当前执行</button>` : ''}</div></article>`;
     }).join('');
     body.innerHTML = `<h3>任务</h3><form id="taskForm" class="teamForm">
       <label>负责的 Bot<select id="taskRole" name="role" required>${roleOptions(old.role)}</select></label>
@@ -98,6 +98,7 @@
     };
   }
   async function taskAction(action, id, revision) {
+    if(action==='goal'){const t=S.tasks.find(t=>t.id===id);if(t){$('teamDialog').close();openConfig('overview',t.role);}return;}
     if (action==='cancel'&&!confirm('取消此自动任务？保留已有检查点，不会继续执行。'))return;
     if (action === 'resume' && !confirm('请确认原执行已停止。将要求 Bot 核对已有产物再继续。')) return;
     const r = await post('/api/tasks', { action, id, revision });

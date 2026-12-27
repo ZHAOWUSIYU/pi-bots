@@ -382,7 +382,7 @@ function renderSide(){
       section('大脑',status('当前模型',model,b.alive&&b.runtimeModel?'':'运行未确认'))+
       section('角色',status('稳定 ID',role)+status('职责',b.note||'未配置')+'<div class="rulePreview"><small>行为准则</small><p>'+esc(shortSummary(d?.prompt||'正在读取角色定义…',130))+'</p></div>')+
       '<div class="readStats">'+stat('工作经验',counts?.lesson)+stat('核证授权',d?.growth?.experience?.verified)+stat('例行任务',routines.length)+'</div>'+
-      section('当前目标','<p class="readText">'+esc(shortSummary(b.goal||'尚未设置长期目标',110))+'</p>')+
+      section('当前目标',d?.executionGoal?goalStatusHTML(d.executionGoal):'<p class="readText">'+esc(shortSummary(b.goal||'尚未设置长期目标',110))+'</p>')+(d?.supervisedGoals?.length?section('主管关注',d.supervisedGoals.slice(0,3).map(g=>status(name(g.role),goalLabel(g.status)+' · '+g.completedSteps+'/'+g.totalSteps)).join('')):'')+
       section('当前工作',status('未完成任务',active.length)+status('待你决定',pending.length)+(active.length?'<p class="readText">'+esc(shortSummary(active[0].goal,85))+'</p>':''));
   }else if(inspectorTab==='lesson'){
     const g=d?.growth,x=g?.experience;
@@ -434,6 +434,7 @@ async function loadMemoryCount(role){
   if(role===currentRole)renderSide();
   if(ED?.role===role&&ED.tab==='reflection'&&$('reflection-live'))$('reflection-live').innerHTML=reflectionStatusHTML(inspectorSection(role,'overview')?.growth);
   if(ED?.role===role&&ED.tab==='lesson')paintExperienceSummary(role);
+  if(ED?.role===role&&ED.tab==='overview'&&$('goal-live'))$('goal-live').innerHTML=goalStatusHTML(inspectorSection(role,'overview')?.executionGoal);
 }
 
 /* ---------- create ---------- */
@@ -489,6 +490,67 @@ function paintExperienceSummary(role){
     '<div class="expSummaryStats">'+[['已核证',x?.verified],['待复核',x?.needsReview],['项目授权',x?.project],['流程主题',x?.themeCount]].map(([k,v])=>'<div><b>'+esc(v??'—')+'</b><small>'+k+'</small></div>').join('')+'</div>'+
     (x?.recentThemes?.length?'<p class="readHint">'+x.recentThemes.map(t=>esc(t.title)+'（'+t.sourceCount+' 条来源）').join(' · ')+'</p>':'')+
     '<p class="readHint">'+esc(x?'未授权的 Dream 库总数未知；下方仅管理本 Bot 的工作经验。':d?.growth?.reason||'尚未配置原 Memory RAG；下方为本 Bot 工作经验。')+'</p>';
+}
+const goalLabel=s=>({draft:'待派发',queued:'已排队',received:'已接收',running:'执行中',blocked:'暂停 / 需核对',review:'待验收',completed:'已验收',cancelled:'已取消'})[s]||s||'未设置';
+function goalStatusHTML(g){
+  if(!g)return '<p class="readText">尚未设置可执行目标。</p>';
+  const reported=g.plan?.steps?.filter(s=>s.status==='reported').length||0;
+  const active=g.plan?.steps?.find(s=>s.status!=='reported'),step=g.steps?.find(s=>s.id===active?.id);
+  return '<p class="readText">'+esc(g.objective)+'</p>'+inspectorStatus('目标状态',goalLabel(g.status))+inspectorStatus('步骤进度',reported+'/'+g.steps.length)+
+    (step?inspectorStatus('当前步骤',step.text):'')+(g.plan?.reconcile?'<p class="readHint">上一执行结果需核对，禁止盲目重复修改。</p>':'')+
+    (g.checkpoint?'<p class="readText">'+esc(shortSummary(g.checkpoint,140))+'</p>':'');
+}
+function goalManagerHTML(role){
+  const d=inspectorSection(role,'overview'),g=d?.executionGoal,terminal=g&&['completed','cancelled'].includes(g.status);
+  const field=(id,label,placeholder)=>'<label class="field">'+label+'<textarea id="'+id+'" rows="2" maxlength="4000" placeholder="'+esc(placeholder)+'"></textarea></label>';
+  let html='<section class="goalSettings readSection"><h3>当前执行目标</h3><div id="goal-live">'+goalStatusHTML(g)+'</div>';
+  if(!d?.goalOwnerConfigured)return html+'<p class="readHint">配置本机 Owner 成长授权令牌后，可明确创建并派发执行目标。</p></section>';
+  html+='<label class="field">Owner 授权令牌<input id="goal-token" type="password" autocomplete="off" placeholder="本机独立授权令牌"></label>';
+  if(!g||terminal){
+    html+=field('goal-objective','可执行目标','具体要完成什么')+field('goal-constraints','约束（每行一项）','例如只操作当前工作区')+field('goal-criteria','验收标准（每行一项）','如何客观核对完成')+field('goal-steps','执行步骤（按顺序每行一项）','第一步\n第二步')+field('goal-paths','允许修改的相对文件（可选，每行一项）','report.txt')+
+      (role!=='boss'?'<label class="catalogItem"><input type="checkbox" id="goal-supervisor"><span>明确允许 Atlas 查看此目标的进度与验收摘要</span></label>':'')+
+      '<button type="button" class="black reflectPrimary" data-goal-action="create">创建目标（不自动派发）</button>';
+  }else{
+    html+='<div class="readSection"><h3>约束与验收</h3>'+g.constraints.map(t=>'<p class="readText">'+esc(t)+'</p>').join('')+g.criteria.map(t=>'<p class="readText">'+esc(t.id+' · '+t.text)+'</p>').join('')+
+      (g.steps||[]).map(s=>{const p=g.plan?.steps.find(x=>x.id===s.id);return inspectorStatus(s.text,p?.status==='reported'?'已报告':p?.status==='running'?'执行中':'待处理');}).join('')+'</div>';
+    if(g.status==='draft')html+='<button type="button" class="black reflectPrimary" data-goal-action="start">明确派发给 Bot</button>';
+    else if(g.status==='review'){
+      html+='<p class="readText">Bot 已报告完成，尚未由 Owner 验收。核对交付物：'+esc(g.artifact||'暂无')+' · '+esc(g.evidence||'暂无')+'</p>'+
+        g.criteria.map(c=>'<label class="field"><span class="line"><input type="checkbox" data-goal-pass="'+esc(c.id)+'" style="width:auto;flex:none">确认 '+esc(c.text)+'</span><input data-goal-evidence="'+esc(c.id)+'" placeholder="写下实际验收证据"></label>').join('')+
+        '<button type="button" class="black reflectPrimary" data-goal-action="accept">逐项确认最终验收</button>';
+    }else{
+      html+='<div class="line"><button type="button" class="light" data-goal-action="pause">暂停</button><button type="button" class="light" data-goal-action="resume">从检查点继续</button>'+
+        (g.plan?.reconcile?.outcome==='not-done'?'<button type="button" class="light" data-goal-action="retry">确认允许重试本步</button>':'')+
+        '<button type="button" class="light" data-goal-action="cancel">取消目标</button></div>';
+    }
+  }
+  return html+'<p id="goal-message" role="status" class="readText"></p></section>';
+}
+async function goalAction(action){
+  const role=ED?.role,epoch=configGeneration,field=$('goal-token'),message=$('goal-message'),g=inspectorSection(role,'overview')?.executionGoal;
+  if(!role||!field||!message)return;
+  const token=field.value;if(token.length<32){message.textContent='请输入本机 Owner 授权令牌。';return;}
+  const lines=id=>($(id)?.value||'').split(/\n/).map(x=>x.trim()).filter(Boolean);
+  let request={action,id:g?.id,revision:g?.revision,taskRevision:g?.taskRevision,confirm:true},route='/api/goals';
+  if(action==='create'){
+    ED.goalRequestId||=crypto.randomUUID();
+    request={action,role,clientRequestId:ED.goalRequestId,objective:$('goal-objective').value,constraints:lines('goal-constraints'),criteria:lines('goal-criteria'),steps:lines('goal-steps'),writePaths:lines('goal-paths'),supervisor:$('goal-supervisor')?.checked?'boss':null};
+  }else if(action==='resume'||action==='retry'){
+    const confirmText=action==='retry'?'确认上一次修改结果经实际核对未发生，并明确允许本步骤再尝试一次？':'确认旧会话已停止，恢复后先核对既有产物，不盲目重复修改。';
+    if(!confirm(confirmText))return;
+    route='/api/tasks';request={action:'resume',id:g.taskId,revision:g.taskRevision,confirmStopped:true,confirmRetry:action==='retry'};
+  }else if(action==='accept'){
+    request.criteriaResults=g.criteria.map(c=>({id:c.id,pass:!!document.querySelector('[data-goal-pass="'+c.id+'"]')?.checked,evidence:document.querySelector('[data-goal-evidence="'+c.id+'"]')?.value||''}));
+    if(request.criteriaResults.some(c=>!c.pass||!c.evidence.trim())){message.textContent='请逐项核对并提供验收证据。';return;}
+    if(!confirm('确认当前版本的所有客观验收标准均已通过？'))return;
+  }else if(action==='cancel'&&!confirm('取消目标并保留现有检查点与已产生的文件？'))return;
+  message.textContent='处理中…';
+  try{
+    const r=await fetch(route,{method:'POST',headers:{'content-type':'application/json','x-pi-bots-owner-token':token},body:JSON.stringify(request)}).then(x=>x.json());
+    if(ED?.role!==role||configGeneration!==epoch||ED.tab!=='overview')return;
+    if(!r.ok)throw Error(r.error||'操作未获确认');
+    field.value='';if(action==='create')ED.goalRequestId=null;await loadMemoryCount(role);if(ED?.role===role&&ED.tab==='overview'){collectConfig();paintConfig();const note=$('goal-message');if(note)note.textContent='已保存。';}
+  }catch(e){if(ED?.role===role&&configGeneration===epoch&&ED.tab==='overview')message.textContent=e.message||'无法连接 Hub';}
 }
 function reflectionState(g){
   if(!g?.enabled)return '未接入';
@@ -573,7 +635,7 @@ function paintConfig() {
       '<div class="swatchRow">'+[0,1,2,3,4].map(i=>'<button type="button" data-edit-shape="'+i+'" class="'+(e.shape===i?'chosen':'')+'" aria-label="头像形状">'+face({color:e.color,shape:i},27)+'</button>').join('')+'</div>'+
       '<div class="cols">'+field('label','名称 *','例如 Atlas')+field('note','职责','例如 主管')+'</div><small>稳定 ID：'+esc(e.role)+'</small>'+
       '<label class="field">模型<select id="f-model" data-edit="model"><option value="">跟随 Pi</option>'+models.map(m=>'<option value="'+esc(m)+'" '+(m===e.model?'selected':'')+'>'+esc(m)+'</option>').join('')+'</select></label>'+
-      field('goal','当前长期目标','明确负责什么',3)+field('prompt','行为准则 · 系统提示词','负责什么、怎么做、交付什么？',8);
+      field('goal','当前长期目标','明确负责什么',3)+goalManagerHTML(e.role)+field('prompt','行为准则 · 系统提示词','负责什么、怎么做、交付什么？',8);
   } else if (e.tab === 'skills' || e.tab === 'tools' || e.tab === 'mcp') {
     const kind = e.tab === 'mcp' ? 'tools' : e.tab, isTools = kind === 'tools', isMcp=e.tab==='mcp';
     const value = e[kind], custom = value !== null;
@@ -737,6 +799,7 @@ function listenToHub(es) {
     if(p.role===currentRole)renderPreview();
   });
   es.addEventListener('feedUpdate', e => { const it=JSON.parse(e.data); keepEvent(it); if(roleEvent(it,currentRole))renderWorkline(); });
+  es.addEventListener('goal', e => {const {role}=JSON.parse(e.data);if(role===currentRole||currentRole==='boss')loadMemoryCount(currentRole);});
   es.addEventListener('growth', e => { const {role}=JSON.parse(e.data);if(role===currentRole)loadMemoryCount(role); });
   es.addEventListener('memoryChanged', e => { const {role}=JSON.parse(e.data); if(role===currentRole)loadMemoryCount(role); });
   es.addEventListener('bots', e => {
@@ -746,7 +809,7 @@ function listenToHub(es) {
   es.addEventListener('host', e => { S.host = !!JSON.parse(e.data).alive; renderContacts(); renderSide(); });
   es.addEventListener('team', e => { S.team = JSON.parse(e.data); renderSide();if(currentRole&&inspectorTab==='reflection')loadMemoryCount(currentRole); if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam(); });
   es.addEventListener('task', e => {
-    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)]; renderSide();if(t.role===currentRole&&t.automation?.impact==='reflection-proposal')loadMemoryCount(currentRole);
+    const t = JSON.parse(e.data); S.tasks = [t, ...(S.tasks || []).filter(x => x.id !== t.id)]; renderSide();if((t.role===currentRole&&(t.automation?.impact==='reflection-proposal'||t.goalId))||(t.goalId&&currentRole==='boss'))loadMemoryCount(currentRole);
     if ($('teamDialog').open && typeof renderTeam === 'function') renderTeam();
   });
   es.addEventListener('todo', e => {
@@ -791,6 +854,7 @@ window.addEventListener('pageshow', e => { if (e.persisted) connect(); });
 
 /* ---------- clicks ---------- */
 document.addEventListener('click', e => {
+  const goal=e.target.closest('[data-goal-action]');if(goal){goalAction(goal.dataset.goalAction);return;}
   const reflection=e.target.closest('[data-reflection-action]');if(reflection){reflectionAction(reflection.dataset.reflectionAction);return;}
   const target = e.target.closest('[data-act]');
   if (target) {

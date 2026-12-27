@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";import os from "node:os";import path from "node:path";
+import {spawn} from "node:child_process";import {once} from "node:events";import {randomUUID} from "node:crypto";import {fileURLToPath} from "node:url";
+import {supervisedGoals,createGoal} from "../lib/goals.mjs";
+const root=fs.mkdtempSync(path.join(os.tmpdir(),"pi-goal-guards-")),token=randomUUID()+randomUUID();
+const cwd=path.join(root,"work");fs.mkdirSync(cwd);fs.writeFileSync(path.join(root,"external.txt"),"outside");fs.symlinkSync(path.join(root,"external.txt"),path.join(cwd,"linked.txt"));
+fs.writeFileSync(path.join(root,"config.json"),'{"modules":{}}');
+const hub=spawn(process.execPath,[fileURLToPath(new URL("../hub.mjs",import.meta.url))],{env:{...process.env,BOT_HUB_PORT:"0",BOT_HUB_CONFIG:path.join(root,"config.json"),BOT_HUB_DATA:path.join(root,"data"),BOT_HUB_DEFS:path.join(root,"bots"),BOT_GROWTH_OWNER_TOKEN:token},stdio:["ignore","pipe","inherit"]});
+let base;const keys={boss:randomUUID()+randomUUID(),"dv-a":randomUUID()+randomUUID(),outsider:randomUUID()+randomUUID(),fake:randomUUID()+randomUUID()};
+async function api(route,b,owner=false){return (await fetch(base+route,{signal:AbortSignal.timeout(3000),...(b&&{method:"POST",body:JSON.stringify(b),headers:owner?{"x-pi-bots-owner-token":token}:{}})})).json();}
+const ok=r=>{assert.equal(r.ok,true,r.error||r.reason);return r;},no=r=>assert.notEqual(r.ok,true,JSON.stringify(r));
+const owner=(route,b)=>api(route,b,true);
+const baseDef=(role,projectId,supervisor)=>({action:"create",role,projectId,supervisor,clientRequestId:randomUUID(),objective:"Verify test file",constraints:["Only local file"],criteria:["Exact content"],steps:["Write and verify"],writePaths:["report.txt","linked.txt"]});
+try{
+ base=String((await once(hub.stdout,"data"))[0]).match(/http:\/\/127\.0\.0\.1:\d+\//)[0]+"api/";
+ ok(await api("bot/create",{name:"outsider",prompt:"Fixture",tools:["read"]}));
+ const p1=ok(await api("team",{action:"project",name:"Shared",brief:"Scope",roles:["boss","dv-a"]})).project;
+ const p2=ok(await api("team",{action:"project",name:"Private",brief:"Scope",roles:["outsider"]})).project;
+ no(await owner("goals",baseDef("outsider",p2.id,"boss")));
+ const other=ok(await owner("goals",baseDef("outsider",p2.id,null))).goal;
+ const def=baseDef("dv-a",p1.id,"boss");no(await api("goals",def));
+ const original=ok(await owner("goals",def)).goal;
+ const edited=ok(await owner("goals",{...def,action:"edit",id:original.id,revision:1,objective:"Verify revised test"})).goal;assert.equal(edited.revision,2);
+ no(await owner("goals",{action:"start",id:original.id,revision:1}));
+ no(await owner("goals",{...def,objective:"Other request with same id"}));
+ const tickets={};
+ for(const role of ["boss","dv-a","outsider"]){
+  tickets[role]=ok(await owner("growth/enroll",{role})).key;
+  ok(await api("hello",{sid:role,role,ackV1:true,goalV1:1,growthSessionKey:keys[role],growthEnrollment:tickets[role],cwd}));
+ }
+ ok(await api("hello",{sid:"fake",role:"dv-a",ackV1:true,goalV1:1,growthSessionKey:keys.fake,growthEnrollment:tickets.boss,cwd}));
+ const visible=ok(await api("bot/state",{sid:"boss",sessionKey:keys.boss})).supervisedGoals;
+ assert.deepEqual(visible.map(g=>g.id),[original.id]);assert(!JSON.stringify(visible).includes(other.id));
+ assert.deepEqual(ok(await api("bot/state",{sid:"boss"})).supervisedGoals,[]);
+ assert.deepEqual(ok(await api("bot/state",{sid:"outsider",sessionKey:keys.outsider})).supervisedGoals,[]);
+ assert.equal(ok(await api("bot/state",{sid:"fake",sessionKey:keys.fake})).executionGoal,null);
+ const scoped=supervisedGoals({goals:[{...def,id:"g",revision:1,steps:[{}]}],projects:[{id:p1.id,roles:["dv-a"]}] },"boss",[]);assert.equal(scoped.length,0);
+ const g=ok(await owner("goals",{action:"start",id:original.id,revision:2})).goal,id=g.taskId;
+ assert.deepEqual((await api("poll?sid=fake&wait=30")).messages,[]);
+ const msg=(await api("poll?sid=dv-a&wait=30")).messages[0];assert.equal(msg.goalTaskId,id);assert.equal(msg.goalRunEpoch,1);
+ ok(await api("ack",{sid:"dv-a",ids:[msg.id]}));
+ const get=async()=> (await api("state")).tasks.find(t=>t.id===id);
+ const guard=(tool,input,epoch=1,sid="dv-a")=>api("autonomy/guard",{sid,sessionKey:keys[sid],action:"tool",goalTaskId:id,goalRunEpoch:epoch,tool,input});
+ const progress=async(extra,epoch=1)=>{const t=await get();return api("tasks",{sid:"dv-a",sessionKey:keys["dv-a"],goalRunEpoch:epoch,id,revision:t.revision,...extra});};
+ no(await guard("write",{path:"report.txt"}));
+ no(await progress({action:"running",stepId:"s2",stepStatus:"running",checkpoint:"Skip"}));
+ ok(await progress({action:"running",stepId:"s1",stepStatus:"running",checkpoint:"Started"}));
+ no(await guard("write",{path:"../external.txt"}));no(await guard("write",{path:"linked.txt"}));no(await guard("bash",{command:"echo test"}));
+ no(await guard("write",{path:"report.txt"},1,"fake"));
+ ok(await guard("write",{path:"report.txt"}));no(await guard("write",{path:"report.txt"}));assert.equal((await get()).plan.attempts.length,1);
+ const current=await get();no(await owner("goals",{action:"accept",id:original.id,revision:2,taskRevision:current.revision,confirm:true,criteriaResults:[{id:"c1",pass:true,evidence:"claim"}]}));
+ ok(await owner("goals",{action:"pause",id:original.id,revision:2,taskRevision:current.revision,confirm:true}));
+ no(await guard("write",{path:"report.txt"}));
+ const blocked=await get();const resumed=ok(await owner("tasks",{action:"resume",id,revision:blocked.revision,confirmStopped:true})).task;
+ assert.equal(resumed.plan.epoch,2);assert.equal(resumed.plan.reconcile.outcome,"unknown");
+ no(await guard("write",{path:"report.txt"},1));no(await guard("write",{path:"report.txt"},2));
+ const next=(await api("poll?sid=dv-a&wait=40")).messages.find(m=>m.goalTaskId===id);assert.equal(next.goalRunEpoch,2);ok(await api("ack",{sid:"dv-a",ids:[next.id]}));
+ no(await progress({action:"running",stepId:"s1",stepStatus:"reported",checkpoint:"Blind",evidence:"claim"},2));
+ ok(await progress({action:"running",stepId:"s1",stepStatus:"reconciled",outcome:"not-done",checkpoint:"Inspected absence",evidence:"File not present"},2));
+ no(await guard("write",{path:"report.txt"},2));
+ const checked=await get();assert.equal(checked.status,"blocked");
+ const retry=ok(await owner("tasks",{action:"resume",id,revision:checked.revision,confirmStopped:true,confirmRetry:true})).task;
+ assert.equal(retry.plan.epoch,3);assert(retry.plan.attempts[0].releasedAt);
+ no(await guard("write",{path:"report.txt"},2));
+ console.log("ok: actual Hub goal scope, explicit Atlas supervision, forged session withheld, stale epochs, path/symlink/duplicate guards, pause/reconcile/Owner retry and incomplete acceptance rejected");
+}finally{hub.kill("SIGKILL");await once(hub,"exit");fs.rmSync(root,{recursive:true,force:true});}

@@ -1,5 +1,6 @@
 import { botState, registerSession } from "./lib/state.mjs";
 import { authorizeSchedule,admitSchedule,checkDelegation,checkManualTask,autonomyTaskGate,findAutomationTask,reserveTool,markAutomationBlocked,publicAutomation,autonomyFor } from "./lib/autonomy.mjs";
+import { createGoal, editGoal, goalOf, goalTask, bindGoal, applyGoalProgress, pauseGoalTask, acceptGoal, publicGoal, supervisedGoals, goalToolGate } from "./lib/goals.mjs";
 import { changeTask, recoveryFor } from "./lib/tasks.mjs";
 // bot-hub: links pi sessions that run the bot-bridge extension with each other and with the web page.
 //   node hub.mjs              listens on 127.0.0.1:8815 (BOT_HUB_PORT)
@@ -343,6 +344,7 @@ function reflectionSourceCheck(role,r,projectId){
 	const valid=growth.reflectionSources(role,r.grantIds,projectId);
 	return valid.ok&&JSON.stringify(valid.sources)===JSON.stringify(r.sources);
 }
+function goalRuntime(b){return !!(b&&sameSecret(b.growthEnrollment,growthEnrollments.get(b.role))&&b.growthSessionKey&&b.goalV1===1&&b.ackV1);}
 function reflectionRuntime(b){
 	return !!(b&&sameSecret(b.growthEnrollment,growthEnrollments.get(b.role))&&b.growthSessionKey&&b.reflectionV1===1);
 }
@@ -464,20 +466,22 @@ function routeHeld(bot) {
 	const queued = held.get(bot.role);
 	if (!queued?.length) return;
 	held.delete(bot.role);
-	for (const msg of queued) deliver(bot.sid, msg);
+	for (const msg of queued) {if(msg.goalTaskId&&!goalRuntime(bot))hold(bot.role,msg);else deliver(bot.sid,msg);}
 }
 
 function send(from, to, text, extra = {}, images = [], nextTasks = tasks, request = null) {
 	to = String(to || "").toLowerCase();
 	const ongoing=findAutomationTask(tasks,to);
 	if(ongoing&&extra.taskId!==ongoing.id)return {ok:false,error:"目标 Bot 有未结束的自动任务，请先验收或取消。"};
-	const candidate = findRole(to);
+	const linked=goalTask(tasks,to);if(linked&&extra.taskId!==linked.id)return {ok:false,error:"目标 Bot 当前有未结束执行目标，请通过目标管理操作。"};
+	const isGoal=nextTasks.some(t=>t.id===extra.taskId&&t.goalId);
+	const candidate = isGoal?[...bots.values()].filter(b=>b.role===to&&goalRuntime(b)).sort((a,b)=>b.lastSeen-a.lastSeen)[0]:findRole(to);
 	const target = candidate && now() - candidate.lastSeen < 30_000 ? candidate : null;
 	const fromBot = from === "user" ? { role: "user" } : bots.get(from) || findRole(from) || { role: from };
 	const defined = !target && NAME_RE.test(to) && readDef(DEFS, to);
 	if ((!target && !defined) || members[to]?.removed) return { ok:false, error: `no bot named ${to}` };
 	const item = { seq: ++seq, at: now(), kind: "msg", id: randomUUID(), from: fromBot.role, fromLabel: roleLabel(fromBot), to: target ? target.role : to, toLabel: target || defined ? roleLabel({ role: to }) : to, text, images: images.length ? images.map(({ file, ...v }) => v) : undefined, ...extra };
-	const msg = { ...(request ? {clientRequestId:request.id} : {}), taskId: extra.taskId, ...(nextTasks.find(t=>t.id===extra.taskId)?.automation?{automationTaskId:extra.taskId}:{}), id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
+	const msg = { ...(request ? {clientRequestId:request.id} : {}), taskId: extra.taskId, ...(nextTasks.find(t=>t.id===extra.taskId)?.automation?{automationTaskId:extra.taskId}:{}), ...(nextTasks.find(t=>t.id===extra.taskId)?.goalId?{goalTaskId:extra.taskId,goalRunEpoch:nextTasks.find(t=>t.id===extra.taskId).plan.epoch}:{}), id: item.id, seq: item.seq, from: fromBot.role, fromLabel: roleLabel(fromBot), text,
 		images: images.map(i => ({ file: i.file, mime: i.mime, name: i.name })) };
 	const waiter = target && waiters.find(w => w.sid === target.sid && item.seq > w.since && !w.res.destroyed);
 	const result = { ok:true, seq:item.seq, id:item.id, delivered:!!target && !waiter, held:!target, status:"accepted" };
@@ -618,7 +622,7 @@ const server = http.createServer(async (req, res) => {
 				counts:{memory:mine.filter(r=>r.kind==="memory").length, lesson:mine.filter(r=>r.kind==="lesson").length},
 				updatedAt:{memory:mine.find(r=>r.kind==="memory")?.at || null,lesson:mine.find(r=>r.kind==="lesson")?.at || null},
 				pendingMessages:pending.filter(e=>e.role===role).length,
-				autonomy:autonomyFor(team,role), automation:publicAutomation(findAutomationTask(tasks,role),team,now()), growth:growthSummary(role),
+				autonomy:autonomyFor(team,role), automation:publicAutomation(findAutomationTask(tasks,role),team,now()), growth:growthSummary(role), executionGoal:publicGoal(team,role,tasks), supervisedGoals:supervisedGoals(team,role,tasks), goalOwnerConfigured:growthOwnerToken.length>=32,
 				sessions:(member?.sessions || []).slice(0,5).map(s=>({sid:s.sid,cwd:s.cwd,connectedAt:s.connectedAt})),
 				...(section === "role" ? {prompt:def.prompt} : {}),
 				...(section === "memory" || section === "lesson" ? {rows:mine.filter(r=>r.kind===section).slice(0,6)} : {})
@@ -647,12 +651,57 @@ const server = http.createServer(async (req, res) => {
 			return json(res, 200, result);
 		}
 		if (u.pathname === "/api/bot/state" && req.method === "POST") {
-			const { sid } = await body(req);
+			const { sid,sessionKey } = await body(req);
 			const bot = bots.get(sid);
 			if (!bot || now() - bot.lastSeen >= 30_000) return json(res, 200, { ok: false, rehello: true });
 			const def = NAME_RE.test(bot.role) && defFor(bot.role);
 			if (!def) return json(res, 200, { ok: false, error: "Bot 定义不存在" });
-			return json(res, 200, { ok: true, ...botState(bot, def, members[bot.role], teamView(), tasks, pending, todos) });
+			const goalAuth=goalRuntime(bot)&&sameSecret(sessionKey,bot.growthSessionKey);
+			return json(res,200,{ok:true,...botState(bot,def,members[bot.role],teamView(),goalAuth?tasks:tasks.filter(t=>!t.goalId),pending,todos),executionGoal:goalAuth?publicGoal(team,bot.role,tasks,bot.sid):null,supervisedGoals:goalAuth?supervisedGoals(team,bot.role,tasks):[]});
+		}
+		if(u.pathname==="/api/goals"&&req.method==="POST"){
+			res.setHeader("cache-control","no-store");
+			if(!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"仅 Owner 可操作执行目标"});
+			const input=await body(req);
+			try{
+				if(input.action==="create"||input.action==="edit"){
+					const result=input.action==="create"?createGoal(team,tasks,input,availableRoles()):editGoal(team,input,availableRoles());
+					const old=team;team=result.team;try{snapshot(pending);}catch(e){team=old;throw e;}push("team",team);push("goal",{role:result.goal.role});
+					return json(res,200,{ok:true,goal:publicGoal(team,result.goal.role,tasks),duplicate:result.duplicate===true});
+				}
+				const goal=goalOf(team,input.id);
+				if(!goal||goal.revision!==input.revision)throw Error("目标不存在或版本已变更");
+				if(input.action==="start"){
+					if(goal.taskId)return json(res,200,{ok:true,goal:publicGoal(team,goal.role,tasks),duplicate:true});
+					if(tasks.some(t=>t.role===goal.role&&t.status!=="done"))throw Error("Bot 尚有未结束的任务");
+					scope(team,goal.projectId,goal.role);
+					if(goal.supervisor&&goal.projectId)scope(team,goal.projectId,goal.supervisor);
+					let task=bindGoal(changeTask(tasks,{action:"create",role:goal.role,goal:goal.objective,criteria:goal.criteria.map(c=>c.id+" "+c.text).join("；")},null,availableRoles()),goal);
+					checkManualTask(team,task);
+					const before=team;team={...team,goals:team.goals.map(g=>g===goal?{...g,taskId:task.id,updatedAt:now()}:g)};
+					try{const result=send("user",task.role,instruction(team,task),{taskId:task.id},[],[task,...tasks]);if(!result.ok)throw Error(result.error);}catch(e){if(!tasks.some(t=>t.id===task.id))team=before;throw e;}
+					push("task",task);push("goal",{role:goal.role});return json(res,200,{ok:true,goal:publicGoal(team,goal.role,tasks)});
+				}
+				if(input.action==="accept"){
+					scope(team,goal.projectId,goal.role);
+					const result=acceptGoal(team,tasks,input),old=team;team=result.team;
+					try{snapshot(pending,tasks.map(t=>t.id===result.task.id?result.task:t));}catch(e){team=old;throw e;}
+					if(!result.duplicate){push("task",result.task);push("goal",{role:goal.role});}
+					return json(res,200,{ok:true,goal:publicGoal(team,goal.role,tasks),duplicate:!!result.duplicate});
+				}
+				if(input.action==="pause"||input.action==="cancel"){
+					const old=tasks.find(t=>t.id===goal.taskId);
+					if(!old||old.revision!==input.taskRevision||input.confirm!==true||old.status==="done")throw Error("请核对当前任务版本并明确确认");
+					const task=input.action==="pause"?pauseGoalTask(old):{...old,status:"done",cancelledAt:now(),revision:old.revision+1,updatedAt:now(),history:[...old.history,{status:"cancelled",at:now(),checkpoint:old.checkpoint}]};
+					const cancelled=new Set(pending.filter(e=>e.msg.taskId===task.id).map(e=>e.msg.id));
+					snapshot(pending.filter(e=>!cancelled.has(e.msg.id)),tasks.map(t=>t.id===task.id?task:t));
+					for(const [sid,q] of inbox)inbox.set(sid,q.filter(m=>!cancelled.has(m.id)));
+					for(const [role,q] of held)held.set(role,q.filter(m=>!cancelled.has(m.id)));
+					for(const bot of bots.values())if(bot.role===task.role&&now()-bot.lastSeen<30000)deliverCtl(bot.sid,{op:"abort"});
+					push("task",task);push("goal",{role:goal.role});return json(res,200,{ok:true,goal:publicGoal(team,goal.role,tasks)});
+				}
+				throw Error("未知目标操作");
+			}catch(e){return json(res,400,{ok:false,error:e.message||"目标操作失败"});}
 		}
 		if(u.pathname==="/api/growth/reflect"&&req.method==="POST"){
 			res.setHeader("cache-control","no-store");
@@ -738,10 +787,19 @@ const server = http.createServer(async (req, res) => {
 			if(input.action==="status"){
 				const a=publicAutomation(task,team,now());
 				if(a?.impact==="reflection-proposal"&&(!reflectionRuntime(bot)||!reflectionSourceCheck(task.role,task.automation.reflection,task.projectId)))a.reason="反思原经验、授权或运行时不可用";
-				return json(res,200,{ok:true,automation:a});
+				const linked=goalTask(tasks,bot.role);
+				return json(res,200,{ok:true,automation:a,goal:linked?{taskId:linked.id,epoch:linked.plan.epoch,status:linked.status}:null});
 			}
 			if(input.action!=="tool")return json(res,400,{ok:false,error:"无效操作"});
 			if(input.automationTaskId&&task?.id!==input.automationTaskId)return json(res,403,{ok:false,reason:"原自动任务已结束"});
+			const linked=goalTask(tasks,bot.role);
+			if(input.goalTaskId||linked){
+				if(!linked||!goalRuntime(bot)||!sameSecret(input.sessionKey,bot.growthSessionKey))return json(res,403,{ok:false,reason:"原目标任务已结束或会话未绑定"});
+				const g=goalOf(team,linked.goalId);if(g?.projectId&&!team.projects.some(p=>p.id===g.projectId&&p.roles.includes(linked.role)))return json(res,403,{ok:false,reason:"目标项目权限已撤销"});
+				const guard=goalToolGate(linked,g,bot,input);
+				if(guard.task)snapshot(pending,tasks.map(t=>t.id===guard.task.id?guard.task:t));
+				return json(res,200,{ok:guard.ok,reason:guard.reason});
+			}
 			if(task?.automation?.reflection&&input.tool==="super_growth"){
 				const auth=reflectionAccess(task,bot);
 				if(!auth.ok||input.automationTaskId!==task.id||!sameSecret(input.sessionKey,bot.growthSessionKey))return json(res,403,{ok:false,reason:auth.reason||"反思会话绑定无效"});
@@ -788,6 +846,17 @@ const server = http.createServer(async (req, res) => {
 			const bot = input.sid !== undefined ? bots.get(input.sid) : null;
 			if (input.sid !== undefined && (!bot || now() - bot.lastSeen >= 30_000)) return json(res, 400, { error: "请重新连接 Bot" });
 			const actor = bot ? bot.role : null;
+			const linkedOld=tasks.find(t=>t.id===input.id&&t.goalId);
+			if(linkedOld&&input.action!=="list"){
+				const g=goalOf(team,linkedOld.goalId);
+				if(g?.projectId&&!team.projects.some(p=>p.id===g.projectId&&p.roles.includes(linkedOld.role)))return json(res,403,{ok:false,error:"目标项目权限已撤销"});
+				if(!actor&&!growthOwnerAuthorized(req))return json(res,403,{ok:false,error:"执行目标操作需要 Owner 成长授权令牌"});
+				if(actor&&(!goalRuntime(bot)||!sameSecret(input.sessionKey,bot.growthSessionKey)||input.goalRunEpoch!==linkedOld.plan.epoch))return json(res,403,{ok:false,error:"目标执行会话或轮次未授权"});
+				if(input.action==="resume"){
+					const prior=bots.get(linkedOld.ownerSid);
+					if(prior&&now()-prior.lastSeen<30000&&prior.state!=="idle")return json(res,409,{ok:false,error:"原执行仍在工作，请暂停后等待结束"});
+				}
+			}
 			if(input.action==="cancel"){
 				const old=tasks.find(t=>t.id===input.id);
 				if(actor||!old?.automation||old.status==="done"||old.revision!==input.revision)return json(res,400,{ok:false,error:"仅 Owner 可取消当前自动任务"});
@@ -800,13 +869,14 @@ const server = http.createServer(async (req, res) => {
 				push("task",task);return json(res,200,{ok:true,task});
 			}
 			if (input.action === "list") return json(res, 200, { ok: true,
-				tasks: tasks.filter(t => (!bot || t.role === actor || (actor === "boss" && tasks.some(parent=>parent.id===t.parentId && parent.role===actor))) && (input.id ? t.id === input.id : t.status !== "done")) });
+				tasks: tasks.filter(t => (!t.goalId||!bot||(goalRuntime(bot)&&sameSecret(input.sessionKey,bot.growthSessionKey))) && (!bot || t.role === actor || (actor === "boss" && tasks.some(parent=>parent.id===t.parentId && parent.role===actor))) && (input.id ? t.id === input.id : t.status !== "done")) });
 			const dispatch = ["create", "resume", "delegate"].includes(input.action);
 			const roles = dispatch ? teamView().filter(b => b.defined && !b.removed).map(b => b.role) : [];
 			let task;
 			try {
 				if (input.action === "delegate") {
 					const parent = tasks.find(t => t.id === input.id);
+					if(parent?.goalId)throw Error("此版目标执行仅限本 Bot，不能转派扩展权限");
 					if (actor !== "boss" || parent?.role !== actor || parent.ownerSid !== bot.sid ||
 						parent.status !== "running" || parent.revision !== input.revision || input.role === actor)
 						throw Error("主管仅可拆分自己正在执行的最新任务");
@@ -817,13 +887,14 @@ const server = http.createServer(async (req, res) => {
 					task = changeTask(tasks, { ...input, action: "create" }, null, roles);
 					Object.assign(task, { parentId: parent.id, projectId: parent.projectId });
 				} else task = changeTask(tasks, input, actor, roles);
+				if(linkedOld)task=applyGoalProgress(linkedOld,task,input,goalOf(team,linkedOld.goalId),actor);
 				if (input.action === "create") task.projectId = input.projectId || undefined;
 				if (dispatch) {
 					scope(team,task.projectId,task.role);
 					if(task.automation) {
 						if(task.automation.reflection&&!reflectionSourceCheck(task.role,task.automation.reflection,task.projectId))throw Error("反思授权已变更");
 						const permit=autonomyTaskGate(task,team,{roles,resume:true});if(!permit.ok)throw Error(permit.reason);
-					} else {if(findAutomationTask(tasks,task.role))throw Error("此 Bot 有未结束的自动任务，请先验收或取消");checkManualTask(team,task);}
+					} else {if(findAutomationTask(tasks,task.role))throw Error("此 Bot 有未结束的自动任务，请先验收或取消");if(!task.goalId&&goalTask(tasks,task.role))throw Error("此 Bot 有未结束的执行目标");checkManualTask(team,task);}
 				}
 				if(bot&&task.automation?.reflection&&input.action==="review"){
 					const actual=growth?.runResult(task.id)||{themes:[],candidates:[]};
@@ -854,7 +925,7 @@ const server = http.createServer(async (req, res) => {
 			} else snapshot(pending, next);
 			if (task.parentId && ["blocked","review"].includes(task.status))
 				send(bot.sid, "boss", "子任务 " + task.id + " " + task.status + "：" + task.checkpoint + "。用 task_progress list 查询详情并检查上级任务 " + task.parentId + "，汇总后提交。");
-			push("task", task);
+			push("task", task);if(task.goalId)push("goal",{role:task.role});
 			return json(res, 200, { ok: true, task });
 		}
 		// ---- the team ----
@@ -946,7 +1017,7 @@ const server = http.createServer(async (req, res) => {
 				fresh.sessionFile = b.sessionFile;
 				fresh.cwd = b.cwd;
 			}
-			fresh.ackV1 = b.ackV1 === true; fresh.autonomyV1=b.autonomyV1===1?1:0;fresh.reflectionV1=b.reflectionV1===1?1:0;
+			fresh.ackV1 = b.ackV1 === true; fresh.autonomyV1=b.autonomyV1===1?1:0;fresh.reflectionV1=b.reflectionV1===1?1:0;fresh.goalV1=b.goalV1===1?1:0;
 			fresh.growthEnrollment=sameSecret(b.growthEnrollment,growthEnrollments.get(fresh.role))?b.growthEnrollment:null;
 			// Exposed SID is not a growth credential. Preserve the key on reconnect;
 			// a session with only the SID cannot replace it.
